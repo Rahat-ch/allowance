@@ -1,43 +1,137 @@
 #!/usr/bin/env -S npx tsx
 // Allowance MCP server.
-//   stdio (Claude Code, Codex, the mini agent):  tsx src/index.ts
-//   Streamable HTTP (Grok remote MCP):           tsx src/index.ts --http [--port 8787]   (requires ALLOWANCE_MCP_TOKEN)
-import { createServer as createHttpServer } from "node:http";
+//   stdio (Claude Code, Codex, the mini agent):  tsx src/index.ts          (one agent, from env)
+//   hosted (any agent, self-provisioning):       tsx src/index.ts --http  (see hosted.ts)
+//
+// Hosted env: ALLOWANCE_SERVER_SECRET (or ALLOWANCE_MCP_TOKEN) derives agent keys; PUBLIC_URL; PORT.
+// Optional legacy single agent: ALLOWANCE_ADDRESS + ALLOWANCE_AGENT_KEY, reachable with Bearer ALLOWANCE_MCP_TOKEN.
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { configFromEnv, createAllowanceClient } from "@allowance/core";
-import { createServer } from "./server.ts";
+import { configFromEnv, createAllowanceClient, type AllowanceClient } from "@allowance/core";
+import { createServer, TOOLS, type ToolContext } from "./server.ts";
+import { createHosted } from "./hosted.ts";
+import { landing, agentMd, claimPage, ownerPage, abiJson } from "./web.ts";
 
-const client = createAllowanceClient(configFromEnv());
 const argv = process.argv.slice(2);
 
 if (!argv.includes("--http")) {
+  const client = createAllowanceClient(configFromEnv());
   await createServer(client).connect(new StdioServerTransport());
   console.error(`allowance MCP (stdio) for ${client.address}, agent ${client.agent}`);
 } else {
-  const token = process.env.ALLOWANCE_MCP_TOKEN;
-  if (!token || token.length < 16) throw new Error("ALLOWANCE_MCP_TOKEN (>=16 chars) is required for --http");
+  const secret = process.env.ALLOWANCE_SERVER_SECRET ?? process.env.ALLOWANCE_MCP_TOKEN;
+  if (!secret || secret.length < 16) throw new Error("ALLOWANCE_SERVER_SECRET (>=16 chars) is required for --http");
   const port = Number(argv[argv.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
-  const authorized = (h?: string) => {
-    const a = Buffer.from(h ?? "");
-    const b = Buffer.from(`Bearer ${token}`);
+  const base = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, "");
+  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL });
+
+  // Optional legacy single-agent mode (the first Grok demo).
+  const legacyToken = process.env.ALLOWANCE_MCP_TOKEN;
+  let legacy: AllowanceClient | undefined;
+  if (legacyToken && process.env.ALLOWANCE_ADDRESS) legacy = createAllowanceClient(configFromEnv());
+  const isLegacy = (t: string) => {
+    if (!legacy || !legacyToken) return false;
+    const a = Buffer.from(t), b = Buffer.from(legacyToken);
     return a.length === b.length && timingSafeEqual(a, b);
   };
 
-  createHttpServer(async (req, res) => {
-    if (req.url === "/health") return void res.writeHead(200).end("ok");
-    if (!req.url?.startsWith("/mcp")) return void res.writeHead(404).end();
-    if (!authorized(req.headers.authorization)) return void res.writeHead(401).end("unauthorized");
-    // Stateless: a fresh server + transport per request.
-    const server = createServer(client);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    res.on("close", () => {
-      transport.close();
-      server.close();
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
-  }).listen(port, () => console.error(`allowance MCP (http) on :${port}/mcp for ${client.address}`));
-}
+  async function contextFor(req: IncomingMessage): Promise<ToolContext | undefined> {
+    const t = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
+    if (isLegacy(t)) return { client: legacy, agent: legacy!.agent };
+    if (hosted.isToken(t)) return hosted.context(t);
+    return undefined;
+  }
 
+  // Provisioning is unauthenticated: rate-limit per IP.
+  const hits = new Map<string, number[]>();
+  const limited = (ip: string, max = 20, windowMs = 3600_000) => {
+    const now = Date.now();
+    const h = (hits.get(ip) ?? []).filter((t) => now - t < windowMs);
+    h.push(now);
+    hits.set(ip, h);
+    return h.length > max;
+  };
+  const ipOf = (req: IncomingMessage) =>
+    String(req.headers["cf-connecting-ip"] ?? req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0].trim();
+
+  const send = (res: ServerResponse, status: number, body: string, type = "text/plain; charset=utf-8") =>
+    void res.writeHead(status, { "content-type": type, "access-control-allow-origin": "*" }).end(body);
+  const sendJson = (res: ServerResponse, status: number, v: unknown) => send(res, status, JSON.stringify(v, null, 2), "application/json");
+  const readBody = (req: IncomingMessage) =>
+    new Promise<string>((ok, bad) => {
+      let d = "";
+      req.on("data", (c) => {
+        d += c;
+        if (d.length > 64_000) bad(new Error("body too large"));
+      });
+      req.on("end", () => ok(d));
+      req.on("error", bad);
+    });
+  const ADDR = /^0x[0-9a-fA-F]{40}$/;
+
+  createHttpServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", base);
+      const path = url.pathname;
+      if (req.method === "OPTIONS") {
+        return void res
+          .writeHead(204, {
+            "access-control-allow-origin": "*",
+            "access-control-allow-headers": "authorization, content-type, mcp-session-id, mcp-protocol-version",
+            "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+          })
+          .end();
+      }
+      if (path === "/health") return send(res, 200, "ok");
+      if (path === "/" && req.method === "GET") return send(res, 200, landing(base), "text/html; charset=utf-8");
+      if (["/agent.md", "/llms.txt", "/skill/SKILL.md", "/AGENTS.md"].includes(path))
+        return send(res, 200, agentMd(base), "text/markdown; charset=utf-8");
+      if (path === "/abi.json") return send(res, 200, abiJson(), "application/json");
+      const claim = path.match(/^\/claim\/(0x[0-9a-fA-F]{40})$/);
+      if (claim) return send(res, 200, claimPage(claim[1]), "text/html; charset=utf-8");
+      const owner = path.match(/^\/owner\/(0x[0-9a-fA-F]{40})$/);
+      if (owner && ADDR.test(owner[1])) return send(res, 200, ownerPage(owner[1]), "text/html; charset=utf-8");
+
+      if (path === "/api/provision") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "POST to provision a new agent" });
+        if (limited(ipOf(req))) return sendJson(res, 429, { error: "too many agents from this address; try later" });
+        return sendJson(res, 201, hosted.provision());
+      }
+
+      const tool = path.match(/^\/api\/tools\/([a-z_]+)$/);
+      if (tool) {
+        const ctx = await contextFor(req);
+        if (!ctx) return sendJson(res, 403, { error: "missing or invalid bearer token; POST /api/provision to get one" });
+        const t = TOOLS.find((x) => x.name === tool[1]);
+        if (!t) return sendJson(res, 404, { error: `unknown tool; one of ${TOOLS.map((x) => x.name).join(", ")}` });
+        const raw = req.method === "POST" ? await readBody(req) : "";
+        const parsed = z.object(t.input).safeParse(raw ? JSON.parse(raw) : {});
+        if (!parsed.success) return sendJson(res, 400, { error: "invalid arguments", issues: parsed.error.issues });
+        return sendJson(res, 200, await t.run(parsed.data, ctx));
+      }
+
+      const pathToken = path.match(/^\/mcp\/a\/(alw_[0-9a-f]{48})$/)?.[1];
+      if (path === "/mcp" || pathToken) {
+        const ctx = pathToken ? await hosted.context(pathToken) : await contextFor(req);
+        // 403 rather than 401: a 401 without OAuth metadata sends some clients into a failed OAuth flow.
+        if (!ctx) return sendJson(res, 403, { error: "missing or invalid bearer token; POST /api/provision to get one" });
+        // Stateless: a fresh server + transport per request.
+        const server = createServer(ctx);
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+        res.on("close", () => {
+          transport.close();
+          server.close();
+        });
+        await server.connect(transport);
+        return void (await transport.handleRequest(req, res));
+      }
+      send(res, 404, "not found");
+    } catch (e) {
+      console.error(String((e as Error)?.message ?? e).replace(/alw_[0-9a-f]{48}/g, "alw_…"));
+      if (!res.headersSent) sendJson(res, 500, { error: (e as Error).message });
+    }
+  }).listen(port, () => console.error(`allowance hosted on :${port} (${base})${legacy ? `, legacy agent ${legacy.agent}` : ""}`));
+}

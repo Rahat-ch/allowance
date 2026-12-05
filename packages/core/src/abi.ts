@@ -55,6 +55,38 @@ export const allowanceAbi = [
         "name": "payees",
         "type": "address[]",
         "internalType": "address[]"
+      },
+      {
+        "name": "swapper_",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "pools",
+        "type": "tuple[]",
+        "internalType": "struct Allowance.SwapInit[]",
+        "components": [
+          {
+            "name": "tokenOut",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "fee",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "tickSpacing",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "minOutPerInWad",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
       }
     ],
     "stateMutability": "nonpayable"
@@ -743,6 +775,19 @@ export const allowanceAbi = [
   },
   {
     "type": "function",
+    "name": "transferOwnership",
+    "inputs": [
+      {
+        "name": "newOwner",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "unpause",
     "inputs": [],
     "outputs": [],
@@ -830,6 +875,25 @@ export const allowanceAbi = [
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "OwnershipTransferred",
+    "inputs": [
+      {
+        "name": "previousOwner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "newOwner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
       }
     ],
     "anonymous": false
@@ -1402,6 +1466,25 @@ export const allowanceAbi = [
 export const allowanceFactoryAbi = [
   {
     "type": "function",
+    "name": "allowanceOfAgent",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "allowancesOf",
     "inputs": [
       {
@@ -1486,6 +1569,121 @@ export const allowanceFactoryAbi = [
     "stateMutability": "nonpayable"
   },
   {
+    "type": "function",
+    "name": "createFor",
+    "inputs": [
+      {
+        "name": "s",
+        "type": "tuple",
+        "internalType": "struct AllowanceFactory.Setup",
+        "components": [
+          {
+            "name": "owner",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "agent",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "agentExpiry",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "token",
+            "type": "address",
+            "internalType": "contract IERC20"
+          },
+          {
+            "name": "policy",
+            "type": "tuple",
+            "internalType": "struct Allowance.Policy",
+            "components": [
+              {
+                "name": "dailyCap",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "autoLimit",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "hardCeiling",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "velocityLimit",
+                "type": "uint32",
+                "internalType": "uint32"
+              }
+            ]
+          },
+          {
+            "name": "payees",
+            "type": "address[]",
+            "internalType": "address[]"
+          },
+          {
+            "name": "swapper",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "pools",
+            "type": "tuple[]",
+            "internalType": "struct Allowance.SwapInit[]",
+            "components": [
+              {
+                "name": "tokenOut",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "fee",
+                "type": "uint24",
+                "internalType": "uint24"
+              },
+              {
+                "name": "tickSpacing",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "minOutPerInWad",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "funding",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "testMint",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "a",
+        "type": "address",
+        "internalType": "contract Allowance"
+      }
+    ],
+    "stateMutability": "payable"
+  },
+  {
     "type": "event",
     "name": "AllowanceCreated",
     "inputs": [
@@ -1515,6 +1713,27 @@ export const allowanceFactoryAbi = [
       }
     ],
     "anonymous": false
+  },
+  {
+    "type": "error",
+    "name": "AgentTaken",
+    "inputs": [
+      {
+        "name": "agent",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "allowance",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "GasTransferFailed",
+    "inputs": []
   },
   {
     "type": "error",

@@ -64,6 +64,14 @@ contract Allowance is ReentrancyGuard {
         uint256 minOutPerInWad;
     }
 
+    /// A swap pool to allow at creation (see setSwapPool).
+    struct SwapInit {
+        address tokenOut;
+        uint24 fee;
+        int24 tickSpacing;
+        uint256 minOutPerInWad;
+    }
+
     // ---------------------------------------------------------------- constants
 
     uint256 public constant HOUR = 1 hours;
@@ -78,7 +86,7 @@ contract Allowance is ReentrancyGuard {
 
     // ---------------------------------------------------------------- state
 
-    address public immutable owner;
+    address public owner;
     IERC20 public immutable token;
     address public agent;
     /// Unix time after which the Agent can no longer spend: the Agent's access is temporary.
@@ -126,6 +134,7 @@ contract Allowance is ReentrancyGuard {
         string memo
     );
     event SwapperSet(address indexed swapper);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event SwapPoolSet(address indexed tokenOut, uint24 fee, int24 tickSpacing, uint256 minOutPerInWad);
     event TokenWithdrawn(address indexed token, address indexed to, uint256 amount);
 
@@ -160,7 +169,9 @@ contract Allowance is ReentrancyGuard {
         uint64 agentExpiry_,
         IERC20 token_,
         Policy memory policy_,
-        address[] memory payees
+        address[] memory payees,
+        address swapper_,
+        SwapInit[] memory pools
     ) {
         if (owner_ == address(0) || agent_ == address(0) || address(token_) == address(0)) {
             revert InvalidRequest();
@@ -173,6 +184,14 @@ contract Allowance is ReentrancyGuard {
             isPayee[payees[i]] = true;
             emit PayeeSet(payees[i], true);
         }
+        if (swapper_ != address(0)) {
+            swapper = swapper_;
+            emit SwapperSet(swapper_);
+        }
+        for (uint256 i; i < pools.length; ++i) {
+            _setSwapPool(pools[i].tokenOut, pools[i].fee, pools[i].tickSpacing, pools[i].minOutPerInWad);
+        }
+        emit OwnershipTransferred(address(0), owner_);
     }
 
     modifier onlyOwner() {
@@ -375,6 +394,17 @@ contract Allowance is ReentrancyGuard {
     /// @notice Allow swapping into `tokenOut` through the v4 pool (token, tokenOut, fee, tickSpacing, no hooks).
     ///         tickSpacing 0 disallows it.
     function setSwapPool(address tokenOut, uint24 fee, int24 tickSpacing, uint256 minOutPerInWad) external onlyOwner {
+        _setSwapPool(tokenOut, fee, tickSpacing, minOutPerInWad);
+    }
+
+    /// @notice Hand control to a new Owner, e.g. a governed (multisig / Bloxchain) account.
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0)) revert InvalidRequest();
+        emit OwnershipTransferred(owner, newOwner);
+        owner = newOwner;
+    }
+
+    function _setSwapPool(address tokenOut, uint24 fee, int24 tickSpacing, uint256 minOutPerInWad) internal {
         if (tokenOut == address(token) || tokenOut == address(0) || tickSpacing < 0) revert InvalidRequest();
         swapPools[tokenOut] = SwapPool(fee, tickSpacing, minOutPerInWad);
         emit SwapPoolSet(tokenOut, fee, tickSpacing, minOutPerInWad);

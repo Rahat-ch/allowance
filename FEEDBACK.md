@@ -33,3 +33,29 @@ Notes from integrating Uniswap v4 into Allowance during ETHGlobal Agentic Market
 - An "agent swap" quickstart: a contract that swaps from a vault with an enforced price floor, plus the matching fork test.
 - Testnet faucets or pools for the canonical stablecoins on Sepolia.
 - An interfaces-only npm/forge package for v4.
+
+---
+
+# Bloxchain Developer Feedback
+
+Allowance can be owned by a Bloxchain `BasicAccount` (see the README's Bloxchain governance section). We used `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment.
+
+## What worked well
+
+- The split between owner-signed and broadcaster-submitted meta-transactions maps cleanly onto "human approves, relayer pays gas". Our dashboard approvals are free signatures for the owner.
+- `buildTypedData` returns the exact EIP-712 payload, so a browser wallet can sign with plain `eth_signTypedData_v4` and the server never touches the owner's key.
+- Rejections are precise and onchain: an unregistered selector reverts with `ResourceNotFound(selector)`, an off-whitelist target with `TargetNotWhitelisted(target, selector)`.
+- `waitForTransactionAndAssertInner` saved us: without it, a failed setup looked like success.
+
+## Friction
+
+1. **Gas estimation silently starves configuration batches.** A guard batch (register 4 functions, whitelist 4 targets) needs about 3.5M gas inside. With `GAS_ENVELOPE.guardConfigBatch` (1M) as the meta-tx gas limit, the inner execution runs out of gas; raising it alone isn't enough, because `eth_estimateGas` on the outer call finds the cheapest gas at which the *outer* call succeeds, which is the point where the inner call fails and is caught. The receipt says success; the record says FAILED with revert data `0x`. We lost three transactions before tracing it with `cast run`. Fix on our side: set the inner limit to 20M and the outer `gas` explicitly (30M). Suggestion: size `GAS_ENVELOPE` from the action count, and have the SDK pass an explicit outer gas for batches rather than relying on estimation.
+2. **Mint simulation fails on public RPCs.** `cloneBlox` needs around 77M gas in simulation; the SDK's pre-flight simulation used less and reverted with `OperationFailed`. `cast call --gas-limit 100000000` succeeds. We used `simulationMode: "skip"` with `basicFactorySendGasLimit(net)`.
+3. **Strict simulation blocks demonstrating a rejection.** To put a refused action onchain (for an audit trail or a demo) you need `simulationMode: "skip"`; this was hard to find.
+4. **Docs inconsistencies.** The getting-started example registers functions with only the `[6]` action, which doesn't let the owner sign; we needed `[3, 6]`. The signing section mixes the raw-digest path (`signMetaTransaction`) and the typed-data path without saying they must produce the same digest.
+5. **Timelock minimum.** `cloneBlox` rejects a timelock under 86400 seconds. That's sensible, but it wasn't in the docs we read, and the revert didn't name the parameter.
+
+## Suggestions
+
+- A worked example of "a BasicAccount owns an external contract and may call exactly these functions on it": it's the most common thing a dapp would want, and it took us the longest.
+- A `prepare / sign in browser / submit` helper for wallet-signed, server-broadcast flows.

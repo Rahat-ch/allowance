@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@allowance/core": "workspace:*",
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "tsx": "^4.23.15",
     "viem": "^2.58.10",

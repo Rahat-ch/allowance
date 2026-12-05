@@ -15,6 +15,8 @@ export interface ToolContext {
   agent: string;
   claimUrl?: string;
   ownerUrl?: string;
+  /** Claimed onchain but the RPC node hasn't caught up yet. */
+  confirming?: boolean;
 }
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/);
@@ -29,7 +31,11 @@ export interface Tool {
   run: (args: any, ctx: ToolContext) => Promise<unknown>;
 }
 
-const unclaimed = (ctx: ToolContext) => ({
+const unclaimed = (ctx: ToolContext) => ctx.confirming ? ({
+  status: "confirming",
+  agent: ctx.agent,
+  message: "Your human just set up your budget; the network is still confirming it. Try again in a few seconds.",
+}) : ({
   status: "unclaimed",
   agent: ctx.agent,
   claim_url: ctx.claimUrl,

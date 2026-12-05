@@ -234,6 +234,17 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
       default:
         message = e instanceof Error ? e.message.split("\n")[0] : String(e);
     }
+    if (!revert?.data) {
+      // No decodable revert: an RPC hiccup or a node that hasn't caught up (e.g. seconds after the Allowance was
+      // created). Nothing was sent, so retrying with the same request_id is safe.
+      return {
+        result: "blocked",
+        request_id,
+        reason: "RetryLater",
+        detail: { error: message },
+        message: "Couldn't get a clear answer from the network; nothing was sent. Retry the same request_id in a few seconds.",
+      };
+    }
     return { result: "blocked", request_id, reason: name, detail: d, message };
   }
 

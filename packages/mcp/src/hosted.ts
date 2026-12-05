@@ -53,6 +53,8 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
     const agent = agentOf(token);
     const allowance = await allowanceOf(agent);
     if (!allowance) return { agent, ...urls(agent) };
+    // Public RPCs are load-balanced: right after a claim, some nodes may not see the new contract yet.
+    if (!(await pub.getCode({ address: allowance }))) return { agent, ...urls(agent), confirming: true };
     const client = createAllowanceClient({ address: allowance, agentKey: keyFor(token), rpcUrl });
     clients.set(token, client);
     return { client, agent, ...urls(agent, allowance) };

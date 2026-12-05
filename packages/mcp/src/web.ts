@@ -1,35 +1,15 @@
 // Human-facing pages and the agent onboarding file, served by the hosted MCP server.
+import { BRAND_CSS, LOGO_SVG, WORDMARK_SVG, FAVICON_HREF, WORKS_WITH_HTML } from "./brand.ts";
 import { allowanceAbi, allowanceFactoryAbi, mockUSDCAbi, deployments } from "@allowance/core";
 
 const VIEM = "https://esm.sh/viem@2.58.10";
 const DEMO_PAYEE = "0xC5c3c0A59BaA85B93469ddB764b1686667E7e2F3";
 
-const CSS = `
-:root{--bg:#0a0d0c;--panel:#111614;--line:#1f2a26;--text:#e6ede9;--mute:#8a9a93;--accent:#3ddc97;--warn:#f5b14c;--bad:#ff6b6b}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:860px;margin:0 auto;padding:48px 20px 80px}a{color:var(--accent)}
-.mono,code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-h1{font-size:40px;line-height:1.1;margin:8px 0 12px;letter-spacing:-.02em}h2{font-size:18px;margin:36px 0 12px}
-.tag{color:var(--accent);font:600 12px/1 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase}
-.sub{color:var(--mute);font-size:17px;max-width:640px}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
-.copy{display:flex;gap:12px;align-items:flex-start}.copy pre{flex:1;margin:0;white-space:pre-wrap;word-break:break-word;font-size:14px}
-button{background:var(--accent);color:#04130c;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer}
-button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}button.bad{background:var(--bad);color:#200}
-button:disabled{opacity:.5;cursor:default}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
-.step b{color:var(--accent);font-family:ui-monospace,monospace;margin-right:6px}
-label{display:block;color:var(--mute);font-size:13px;margin-bottom:4px}input{width:100%;background:#0c110f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:14px ui-monospace,monospace}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.muted{color:var(--mute)}.ok{color:var(--accent)}.err{color:var(--bad)}.pend{color:var(--warn)}
-table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}th{color:var(--mute);font-weight:500}
-.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.kv div{background:#0c110f;border:1px solid var(--line);border-radius:8px;padding:10px}.kv span{display:block;color:var(--mute);font-size:12px}.kv strong{font:600 18px ui-monospace,monospace}
-footer{margin-top:56px;color:var(--mute);font-size:13px}
-`;
 
 const page = (title: string, body: string, script = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%233ddc97'/><text x='16' y='23' font-size='18' text-anchor='middle' font-family='monospace' fill='%2304130c'>$</text></svg>">
-<link rel="alternate" type="text/markdown" href="/agent.md"><style>${CSS}</style></head><body><main>${body}
+<link rel="icon" type="image/svg+xml" href="${FAVICON_HREF}">
+<link rel="alternate" type="text/markdown" href="/agent.md"><style>${BRAND_CSS}</style></head><body><main>${body}
 <footer>Allowance · Ethereum Sepolia testnet · <a href="https://github.com/Rahat-ch/allowance">source</a> · <a href="/agent.md">agent.md</a></footer></main>
 ${script ? `<script type="module">${script}</script>` : ""}</body></html>`;
 
@@ -37,9 +17,11 @@ export function landing(base: string) {
   const prompt = `Set me up with Allowance: ${base}/agent.md`;
   return page(
     "Allowance: give your agent a budget, not your keys",
-    `<div class="tag">Allowance</div>
+    `<div class="hero-mark">${LOGO_SVG.replace('width="120" height="120"','width="180" height="180"')}</div>
+<div class="tag">Allowance</div>
 <h1>Give your AI agent a budget,<br>not your keys.</h1>
 <p class="sub">Your agent can pay and swap onchain by itself, up to limits you set. Anything bigger waits for your approval. A smart contract enforces the rules, so they hold no matter what the agent is told.</p>
+${WORKS_WITH_HTML}
 <h2>Get started</h2>
 <p class="muted">Copy this and send it to your agent: Claude Code, Codex, Grok, ChatGPT, or anything that can read a URL.</p>
 <div class="box copy"><pre class="mono" id="p">${prompt}</pre><button id="c">Copy</button></div>
@@ -171,7 +153,7 @@ const label = id => { try { const s = hexToString(id).replace(/\\0+$/, ''); retu
 export function claimPage(agent: string) {
   return page(
     "Claim your agent's Allowance",
-    `<div class="tag">Claim</div><h1>Give your agent a budget</h1>
+    `<div style="margin-bottom:18px"><a href="/" style="text-decoration:none;color:inherit">${WORDMARK_SVG}</a></div><div class="tag">Claim</div><h1>Give your agent a budget</h1>
 <p class="sub">Agent <code>${agent}</code> asked for an Allowance. Check the limits, then confirm once in your wallet. You'll be the owner, so only you can approve big spends, change the rules or take the money back.</p>
 <div class="box" id="form">
 <div class="grid">
@@ -221,25 +203,37 @@ $('go').onclick = async () => {
 export function ownerPage(allowance: string) {
   return page(
     "Allowance dashboard",
-    `<div class="tag">Owner dashboard</div><h1>Your agent's Allowance</h1>
+    `<div style="margin-bottom:18px"><a href="/" style="text-decoration:none;color:inherit">${WORDMARK_SVG}</a></div><div class="tag">Owner dashboard</div><h1>Your agent's Allowance</h1>
 <p class="muted mono">${allowance} · <a target="_blank" href="https://sepolia.etherscan.io/address/${allowance}">etherscan</a></p>
 <div class="kv" id="kv"></div>
+<div class="box" id="gov" style="margin-top:16px"></div>
 <h2>Waiting for you</h2><div class="box"><table><thead><tr><th>Request</th><th>Type</th><th>Amount</th><th>To</th><th></th></tr></thead><tbody id="pending"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div>
-<h2>Controls</h2><div class="row"><button class="ghost" id="pause">Pause</button><button class="ghost" id="unpause">Unpause</button><button class="bad" id="revoke">Revoke agent forever</button></div>
+<h2>Controls</h2><div class="row"><button class="ghost" id="pause">Pause</button><button class="ghost" id="unpause">Unpause</button><button class="bad" id="revoke">Revoke agent forever</button><button class="ghost" id="rogue" style="display:none">Try a forbidden withdraw</button></div>
 <p><span id="status" class="muted"></span></p>`,
     shared +
       `
 const A = { address: getAddress('${allowance}'), abi: ABI.allowance };
 const read = (fn, args=[]) => pub.readContract({ ...A, functionName: fn, args });
+const api = async (path, body) => { const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
+let owner, governed = false;
+
 async function load() {
-  const [policy, used, available, bal, held, paused, revoked, expiry, agent, owner, ids] = await Promise.all([
+  const [policy, used, available, bal, held, paused, revoked, expiry, ow, ids] = await Promise.all([
     read('policy'), read('usedInWindow'), read('available'), pub.readContract({ address: D.mockUSDC, abi: ABI.usdc, functionName: 'balanceOf', args: [A.address] }),
-    read('held'), read('paused'), read('revoked'), read('agentExpiry'), read('agent'), read('owner'), read('openRequests')]);
+    read('held'), read('paused'), read('revoked'), read('agentExpiry'), read('owner'), read('openRequests')]);
+  owner = ow;
+  governed = (await api('/api/blox/account/' + owner)).isAccount;
   const f = v => formatUnits(v, 6);
   const p = Array.isArray(policy) ? { dailyCap: policy[0], autoLimit: policy[1], hardCeiling: policy[2], velocityLimit: policy[3] } : policy;
-  const status = revoked ? '<span class="err">revoked</span>' : paused ? '<span class="pend">paused</span>' : '<span class="ok">active</span>';
+  const status = revoked ? '<b class="err">revoked</b>' : paused ? '<b class="pend">paused</b>' : '<b class="ok">active</b>';
   $('kv').innerHTML = [['Status', status], ['Balance', f(bal) + ' mUSDC'], ['Left today', f(available)], ['Used today', f(used)], ['Auto-approve ≤', f(p.autoLimit)], ['Hard ceiling', f(p.hardCeiling)], ['Daily cap', f(p.dailyCap)], ['Held for pending', f(held)], ['Agent expires', new Date(Number(expiry)*1000).toLocaleDateString()]]
-    .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('') + '<div><span>Owner</span><strong style="font-size:12px">'+owner+'</strong></div>';
+    .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('');
+  $('gov').innerHTML = governed
+    ? '<b class="ok">Governed by Bloxchain</b> <span class="muted">· account <a target="_blank" href="https://sepolia.etherscan.io/address/'+owner+'">'+owner.slice(0,10)+'…</a>. Approvals are free signatures in your wallet; the account only lets them reach approve / reject / pause / unpause on this Allowance. Anything else is refused onchain.</span>'
+    : '<b>Owner</b> <span class="mono muted">'+owner+'</span><br><span class="muted">Upgrade to a Bloxchain governed account: approvals become gasless signatures, and the account refuses any call it wasn\\'t configured for (no withdrawals, no other contracts).</span><div class="row" style="margin-top:10px"><button id="upgrade">Govern with Bloxchain</button></div>';
+  $('rogue').style.display = governed ? '' : 'none';
+  $('revoke').style.display = governed ? 'none' : '';
+  if ($('upgrade')) $('upgrade').onclick = upgrade;
   const rows = [];
   for (const id of ids) {
     const r = await read('getRequest', [id]);
@@ -247,21 +241,65 @@ async function load() {
     rows.push('<tr><td class="mono">'+label(id)+'</td><td>'+(r.kind===0?'pay':'swap')+'</td><td>'+f(r.amount)+'</td><td class="mono">'+r.payee.slice(0,8)+'…</td><td class="row"><button data-a="approve" data-id="'+id+'">Approve</button><button class="ghost" data-a="reject" data-id="'+id+'">Reject</button></td></tr>');
   }
   $('pending').innerHTML = rows.join('') || '<tr><td colspan="5" class="muted">Nothing waiting.</td></tr>';
-  document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, [b.dataset.id]));
+  document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, b.dataset.id));
 }
-async function act(fn, args=[]) {
+
+/** Owner signs a Bloxchain meta-transaction in the wallet (EIP-712); the server broadcasts it. */
+async function signAndSubmit(prep) {
+  const w = await wallet();
+  if (w.account.address.toLowerCase() !== prep.signer.toLowerCase()) throw new Error('Connect the owner wallet ' + prep.signer);
+  say('Sign in your wallet (free, no gas)…');
+  const signature = await window.ethereum.request({ method: 'eth_signTypedData_v4', params: [w.account.address, JSON.stringify(prep.typedData)] });
+  say('Broadcasting through the Bloxchain account…');
+  return api('/api/blox/submit', { id: prep.id, signature });
+}
+
+async function act(fn, requestId) {
   try {
-    const w = await wallet();
-    say('Confirm in your wallet…');
-    const hash = await w.writeContract({ ...A, functionName: fn, args });
-    say(fn + ' sent… ' + tx(hash));
-    const r = await pub.waitForTransactionReceipt({ hash });
-    say(fn + (r.status === 'success' ? ' done. ' : ' failed. ') + tx(hash), r.status === 'success' ? 'ok' : 'err');
-    load();
+    if (governed) {
+      const r = await signAndSubmit(await api('/api/blox/prepare', { kind: 'call', account: owner, allowance: A.address, fn, request_id: requestId }));
+      say(fn + (r.status === 'completed' ? ' done via Bloxchain. ' : r.status === 'reverted' ? ' refused onchain by the Bloxchain account. ' : ' failed inside: ' + (r.error || '') + ' ') + tx(r.tx), r.status === 'completed' ? 'ok' : 'err');
+    } else {
+      const w = await wallet();
+      say('Confirm in your wallet…');
+      const hash = await w.writeContract({ ...A, functionName: fn, args: requestId ? [requestId] : [] });
+      say(fn + ' sent… ' + tx(hash));
+      const r = await pub.waitForTransactionReceipt({ hash });
+      say(fn + (r.status === 'success' ? ' done. ' : ' failed. ') + tx(hash), r.status === 'success' ? 'ok' : 'err');
+    }
+    safeLoad();
   } catch (e) { say(e.shortMessage || e.message, 'err'); }
 }
+
+async function upgrade() {
+  try {
+    const info = await api('/api/blox/info');
+    const w = await wallet();
+    if (w.account.address.toLowerCase() !== owner.toLowerCase()) throw new Error('Connect the owner wallet ' + owner);
+    say('1/4 · Create your Bloxchain account: confirm in your wallet…');
+    const mintAbi = [{ type:'function', name:'cloneBlox', stateMutability:'nonpayable', inputs:[{type:'address'},{type:'address'},{type:'address'},{type:'uint256'}], outputs:[{type:'address'}] }];
+    const h1 = await w.writeContract({ address: info.factory, abi: mintAbi, functionName: 'cloneBlox', args: [owner, info.broadcaster, owner, BigInt(info.timelockSec)], gas: BigInt(info.mintGas) });
+    const r1 = await pub.waitForTransactionReceipt({ hash: h1 });
+    const ev = r1.logs.find(l => l.address.toLowerCase() === info.factory.toLowerCase() && l.topics.length === 4);
+    if (r1.status !== 'success' || !ev) throw new Error('Account creation failed ' + tx(h1));
+    const account = getAddress('0x' + ev.topics[2].slice(26));
+    say('2/4 · Allow it to approve, reject and pause this Allowance: sign in your wallet…');
+    let s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'guard', account, allowance: A.address }));
+    if (s.status !== 'completed') throw new Error('Guard setup failed ' + tx(s.tx));
+    say('3/4 · Let you sign and our relayer broadcast: sign in your wallet…');
+    s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account }));
+    if (s.status !== 'completed') throw new Error('Role setup failed ' + tx(s.tx));
+    say('4/4 · Hand this Allowance to the account: confirm in your wallet…');
+    const h4 = await w.writeContract({ ...A, functionName: 'transferOwnership', args: [account] });
+    await pub.waitForTransactionReceipt({ hash: h4 });
+    say('Governed by Bloxchain account ' + account + '. ' + tx(h4), 'ok');
+    safeLoad();
+  } catch (e) { say(e.shortMessage || e.message, 'err'); }
+}
+
 $('pause').onclick = () => act('pause'); $('unpause').onclick = () => act('unpause');
-$('revoke').onclick = () => act('revoke');
+$('revoke').onclick = () => governed ? say('Revoke isn\\'t enabled for the Bloxchain account; use Pause.', 'pend') : act('revoke');
+$('rogue').onclick = () => act('withdraw');
 const safeLoad = () => load().catch(e => say('Could not load: ' + (e.shortMessage || e.message), 'err'));
 safeLoad(); setInterval(safeLoad, 15000);`,
   );

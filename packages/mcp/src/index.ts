@@ -13,6 +13,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { configFromEnv, createAllowanceClient, type AllowanceClient } from "@allowance/core";
 import { createServer, TOOLS, type ToolContext } from "./server.ts";
 import { createHosted } from "./hosted.ts";
+import { createBlox } from "./blox.ts";
 import { landing, agentMd, claimPage, ownerPage, abiJson } from "./web.ts";
 
 const argv = process.argv.slice(2);
@@ -27,6 +28,7 @@ if (!argv.includes("--http")) {
   const port = Number(argv[argv.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
   const base = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, "");
   const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL });
+  const blox = createBlox({ secret, rpcUrl: process.env.ALLOWANCE_RPC_URL });
 
   // Optional legacy single-agent mode (the first Grok demo).
   const legacyToken = process.env.ALLOWANCE_MCP_TOKEN;
@@ -95,6 +97,27 @@ if (!argv.includes("--http")) {
       const owner = path.match(/^\/owner\/(0x[0-9a-fA-F]{40})$/);
       if (owner && ADDR.test(owner[1])) return send(res, 200, ownerPage(owner[1]), "text/html; charset=utf-8");
 
+      // Bloxchain governance: the browser wallet signs, this server (the account's broadcaster) submits.
+      if (path === "/api/blox/info") return sendJson(res, 200, blox.info());
+      const bacct = path.match(/^\/api\/blox\/account\/(0x[0-9a-fA-F]{40})$/);
+      if (bacct) return sendJson(res, 200, { isAccount: await blox.isAccount(bacct[1] as `0x${string}`) });
+      if (path === "/api/blox/prepare" || path === "/api/blox/submit") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "POST" });
+        if (limited(`blox:${ipOf(req)}`, 120)) return sendJson(res, 429, { error: "slow down" });
+        const b = JSON.parse((await readBody(req)) || "{}");
+        try {
+          if (path === "/api/blox/submit") return sendJson(res, 200, await blox.submit(String(b.id), b.signature));
+          if (!ADDR.test(b.account ?? "")) return sendJson(res, 400, { error: "account required" });
+          if (!(await blox.isAccount(b.account))) return sendJson(res, 400, { error: "not a Bloxchain account" });
+          if (b.kind === "guard" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareGuard(b.account, b.allowance));
+          if (b.kind === "role") return sendJson(res, 200, await blox.prepareRole(b.account));
+          if (b.kind === "call" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareCall(b.account, b.allowance, String(b.fn), b.request_id));
+          return sendJson(res, 400, { error: "kind must be guard, role or call" });
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
+
       if (path === "/api/provision") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "POST to provision a new agent" });
         if (limited(ipOf(req))) return sendJson(res, 429, { error: "too many agents from this address; try later" });
@@ -133,5 +156,7 @@ if (!argv.includes("--http")) {
       console.error(String((e as Error)?.message ?? e).replace(/alw_[0-9a-f]{48}/g, "alw_…"));
       if (!res.headersSent) sendJson(res, 500, { error: (e as Error).message });
     }
-  }).listen(port, () => console.error(`allowance hosted on :${port} (${base})${legacy ? `, legacy agent ${legacy.agent}` : ""}`));
+  }).listen(port, () =>
+    console.error(`allowance hosted on :${port} (${base}), bloxchain broadcaster ${blox.broadcaster}${legacy ? `, legacy agent ${legacy.agent}` : ""}`),
+  );
 }

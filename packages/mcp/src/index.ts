@@ -101,6 +101,14 @@ if (!argv.includes("--http")) {
       if (path === "/api/blox/info") return sendJson(res, 200, blox.info());
       const bacct = path.match(/^\/api\/blox\/account\/(0x[0-9a-fA-F]{40})$/);
       if (bacct) return sendJson(res, 200, { isAccount: await blox.isAccount(bacct[1] as `0x${string}`) });
+      const bpend = path.match(/^\/api\/blox\/timelocks\/(0x[0-9a-fA-F]{40})$/);
+      if (bpend) {
+        try {
+          return sendJson(res, 200, await blox.pendingTimelocks(bpend[1] as `0x${string}`));
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
       const bready = path.match(/^\/api\/blox\/ready\/(0x[0-9a-fA-F]{40})\/(0x[0-9a-fA-F]{40})$/);
       if (bready) {
         try {
@@ -118,10 +126,11 @@ if (!argv.includes("--http")) {
           if (!ADDR.test(b.account ?? "")) return sendJson(res, 400, { error: "account required" });
           if (!(await blox.isAccount(b.account))) return sendJson(res, 400, { error: "not a Bloxchain account" });
           if (limited(`blox-acct:${String(b.account).toLowerCase()}`, 30)) return sendJson(res, 429, { error: "too many requests for this account" });
-          if (b.kind === "guard" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareGuard(b.account, b.allowance));
-          if (b.kind === "role" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareRole(b.account, b.allowance));
-          if (b.kind === "call" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareCall(b.account, b.allowance, String(b.fn), b.request_id));
-          return sendJson(res, 400, { error: "kind must be guard, role or call" });
+          if (!ADDR.test(b.allowance ?? "")) return sendJson(res, 400, { error: "allowance required" });
+          if (b.kind === "setup") return sendJson(res, 200, await blox.prepareSetup(b.account, b.allowance));
+          if (b.kind === "call") return sendJson(res, 200, await blox.prepareCall(b.account, b.allowance, String(b.fn), b.request_id));
+          if (b.kind === "timelock") return sendJson(res, 200, await blox.timelockTx(b.account, b.allowance, b.op, { fn: b.fn, args: b.args, txId: b.txId }));
+          return sendJson(res, 400, { error: "kind must be setup, call or timelock" });
         } catch (e) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
         }

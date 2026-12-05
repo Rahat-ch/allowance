@@ -55,6 +55,9 @@ Allowance can be owned by a Bloxchain `BasicAccount` (see the README's Bloxchain
 4. **Docs inconsistencies.** The getting-started example registers functions with only the `[6]` action, which doesn't let the owner sign; we needed `[3, 6]`. The signing section mixes the raw-digest path (`signMetaTransaction`) and the typed-data path without saying they must produce the same digest.
 5. **Timelock minimum.** `cloneBlox` rejects a timelock under 86400 seconds. That's sensible, but it wasn't in the docs we read, and the revert didn't name the parameter.
 
+6. **Engine overhead grows with batch size and starves the inner call.** A role batch of 16 grants spent ~12M gas in the engine before the inner call, which then got under 1M and ran out of gas (caught as FAILED). The inner `gasLimit` in the signed meta-tx doesn't help if the outer transaction can't leave that much after the engine's own work. We now send 90M outer gas; it'd help if the SDK computed the outer gas from the inner limit plus the engine's overhead.
+7. **Meta-approve skips the time lock.** Correct by design, but easy to miss: granting `SIGN_META_APPROVE` on a time-locked function silently defeats the lock. We grant only the `EXECUTE_TIME_DELAY_*` actions on those. A warning in the docs (or in `flowReadiness`) would prevent this mistake.
+
 ## Suggestions
 
 - A worked example of "a BasicAccount owns an external contract and may call exactly these functions on it": it's the most common thing a dapp would want, and it took us the longest.

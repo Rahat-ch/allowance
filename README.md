@@ -30,7 +30,7 @@ Set me up with Allowance: https://allowance.rahatcodes.com/agent.md
 
 1. **It provisions itself.** `POST /api/provision` returns an agent address and an MCP token. The server stores nothing: the agent's key is derived from the token and a server secret, and the factory records which Allowance belongs to which agent (`allowanceOfAgent`).
 2. **It connects.** Remote MCP with a bearer header, a token-in-path URL for clients that can't set headers, or a plain REST mirror (`POST /api/tools/<name>`).
-3. **It sends you a claim link.** You connect a wallet, review the limits and confirm (with Bloxchain governance on by default: two transactions and two free signatures). `AllowanceFactory.createFor` creates the Allowance, makes you its owner, sets up the Uniswap pool, mints test mUSDC and sends the agent its gas, all in one transaction.
+3. **It sends you a claim link.** You connect a wallet, review the limits and confirm: two transactions and three free signatures set up the Allowance and the Bloxchain account that owns it. `AllowanceFactory.createFor` creates the Allowance, makes you its owner, sets up the Uniswap pool, mints test mUSDC and sends the agent its gas, all in one transaction.
 4. **It tells you what it can do,** and pending requests come back with a link to your dashboard to approve them.
 
 ## Using it from any agent
@@ -91,20 +91,36 @@ Developer feedback: [FEEDBACK.md](FEEDBACK.md).
 
 ## Bloxchain governance
 
-An Allowance can be owned by a [Bloxchain](https://github.com/PracticalParticle/Bloxchain-Protocol) `BasicAccount` instead of a wallet. Two layers, no overlap:
+Every Allowance is owned by a [Bloxchain](https://github.com/PracticalParticle/Bloxchain-Protocol) `BasicAccount` that the human controls, not by their wallet directly. Two layers, no overlap:
 
-- **Bloxchain decides *who may call what*.** The account registers exactly four Allowance functions (`approve`, `reject`, `pause`, `unpause`), whitelists this Allowance as their only target, and grants the owner `SIGN_META_REQUEST_AND_APPROVE` and the relayer `EXECUTE_META_REQUEST_AND_APPROVE`. Anything else is refused onchain.
-- **Allowance decides *how much, to whom*.** Caps, ceilings, payees and pools, as above.
+- **Bloxchain decides *who may call what, and how*.** The account can call exactly 11 functions, only on this Allowance:
 
-The owner approves with a free EIP-712 signature in their wallet; the server, acting as the account's broadcaster, submits it. It's on by default when you claim: the claim page mints your BasicAccount, creates the Allowance with the account as owner (`createFor`), then configures the account with two free signatures. An existing Allowance can be upgraded from the dashboard ("Govern with Bloxchain"), and a setup interrupted halfway can be finished there. The same flow from the command line is [`scripts/blox.ts`](scripts/blox.ts).
+  | Allowance function | Path | Why |
+  |---|---|---|
+  | `approve`, `reject`, `pause`, `unpause`, `revoke` | Instant: the owner signs EIP-712 (free), the relay broadcasts | They only ever reduce what the agent can do |
+  | `withdraw`, `withdrawToken`, `setPayee`, `setPolicy`, `setAgent`, `transferOwnership` | **24h time lock**: the owner requests with a transaction, approves after the delay, can cancel any time before | They move money or widen the agent's power. No signature path is granted, because a signed approval would skip the delay |
+  | anything else (`setSwapper`, `setSwapPool`, ...) | none | Fixed at creation |
 
-| | Result | Tx |
+- **Allowance decides *how much, to whom*:** caps, ceilings, payees and pools, as above. The agent never touches Bloxchain; its spends hit these limits directly.
+
+So a phished signature can approve a pending spend or pause the agent, and nothing worse; a stolen owner key starts a visible 24-hour countdown the owner can cancel.
+
+**Flow.** Claiming mints the account, creates the Allowance with the account as owner (`createFor`), then configures the account with three free signatures (two guard batches registering and whitelisting the functions, one role batch of grants). The dashboard approves with a signature, and has a time-lock panel to request a withdrawal or a new payee, see the countdown, approve after release, or cancel. A setup interrupted halfway resumes from the dashboard.
+
+**Evidence (Sepolia):** account [`0xE1F2B15C…`](https://sepolia.etherscan.io/address/0xE1F2B15C3e99629Fe56BEb65Cf7D568F6CF214fa) owns Allowance [`0xac1A5c7c…`](https://sepolia.etherscan.io/address/0xac1A5c7c9345CfFf101DD0ae8378254Ca142E50e).
+
+| Action | Result | Tx |
 |---|---|---|
-| Owner-signed `approve(h-pend-1)` through the account | completed, 9 mUSDC paid | [`0x7497ea…`](https://sepolia.etherscan.io/tx/0x7497ea4562d4b4f6369ffda9b1db14aaf34b559efa4911e7cf8edd2aacbdca33) |
-| Owner-signed `withdraw` to a stranger | reverted `ResourceNotFound` (never registered) | [`0x2d975f…`](https://sepolia.etherscan.io/tx/0x2d975f92f7b6ee6df283ca45393d807918539ea0cf534f50788d59d3abbaf88a) |
-| Owner-signed `pause` on a different Allowance | reverted `TargetNotWhitelisted` | [`0xc1eafc…`](https://sepolia.etherscan.io/tx/0xc1eafcaea6429780e46cca3ac959cc823f127b3545068f8c59f7663dd7892591) |
+| Setup: register + whitelist (2 batches), role grants (1 batch) | completed | [`0x2b5b99…`](https://sepolia.etherscan.io/tx/0x2b5b996ed59cd94407d35cb275ef4a3687ac7cbf194bb4f8c7d3ba8e42861a25), [`0x819433…`](https://sepolia.etherscan.io/tx/0x819433925b2f0478760a2740cee8a8287151bddcf64c611d37cb03d642c48e87), [`0x44d1bd…`](https://sepolia.etherscan.io/tx/0x44d1bddfd2ab6bffc15f288d6a85e230675c317c6946e993440e46e4e77f659c) |
+| Owner-signed `approve` of the agent's pending 12 mUSDC | completed, paid | [`0xd05055…`](https://sepolia.etherscan.io/tx/0xd0505530e0a00719f9019b38f0954d1c1de714c146cd539dd669a52a78ebc953) |
+| Owner-signed instant `withdraw` | **refused** `NoPermission` | [`0x468e40…`](https://sepolia.etherscan.io/tx/0x468e40af28c1c22c1602ef6da4ce2519637ede217be38384178741741eeb12a0) |
+| Time-locked `withdraw(owner, 5)` request | pending, releases after 24h | [`0xee3314…`](https://sepolia.etherscan.io/tx/0xee33149bbdba9201de253ce071d76c3a17f5ebbe12ffb27011ddd186b5a359f1) |
+| Approving it early | **refused** `BeforeReleaseTime` | [`0xbb0464…`](https://sepolia.etherscan.io/tx/0xbb0464bfcb9d356570b4660245d2f9b0505e8e912f27d3700544da667b09476a) |
+| Time-locked `setPayee(0xdEaD, true)`, then cancel | cancelled | [`0xb6dc69…`](https://sepolia.etherscan.io/tx/0xb6dc69fb187c32592cc16d6c4ed5414652486e32dec740661d3f783f6600b385) |
 
-Code: [`packages/mcp/src/blox.ts`](packages/mcp/src/blox.ts) (server: prepare, submit) and the dashboard in [`packages/mcp/src/web.ts`](packages/mcp/src/web.ts). Uses `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment.
+Earlier, a first version with only the instant functions: [`approve` completed](https://sepolia.etherscan.io/tx/0x7497ea4562d4b4f6369ffda9b1db14aaf34b559efa4911e7cf8edd2aacbdca33), [`withdraw` refused `ResourceNotFound`](https://sepolia.etherscan.io/tx/0x2d975f92f7b6ee6df283ca45393d807918539ea0cf534f50788d59d3abbaf88a), [`pause` on another Allowance refused `TargetNotWhitelisted`](https://sepolia.etherscan.io/tx/0xc1eafcaea6429780e46cca3ac959cc823f127b3545068f8c59f7663dd7892591).
+
+The whole flow, including the approval after 24h, is reproducible on an anvil fork with [`scripts/blox-timelock-e2e.ts`](scripts/blox-timelock-e2e.ts). Code: [`packages/mcp/src/blox.ts`](packages/mcp/src/blox.ts) (relay: setup plan, prepare, submit, time-lock calldata) and [`packages/mcp/src/web.ts`](packages/mcp/src/web.ts). Uses `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment. The relay only serves Allowances created by our factory.
 
 ## Repo layout
 

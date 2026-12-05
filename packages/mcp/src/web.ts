@@ -168,24 +168,23 @@ async function mintBlox(w, step) {
   for (let i = 0; i < 20 && !(await api('/api/blox/account/' + account)).isAccount; i++) await new Promise(r => setTimeout(r, 2000));
   return account;
 }
-/** Configure the account for this Allowance, skipping whatever is already done. */
+/** Configure the account for this Allowance: one free signature per batch, resuming wherever it stopped. */
 async function configureBlox(account, allowance, step) {
-  for (let i = 0; i < 10; i++) {
-    let st;
-    try { st = await api('/api/blox/ready/' + account + '/' + allowance); } catch { st = { guard: false, role: false }; }
-    if (st.role) return;
-    if (!st.guard) {
-      step('Let the account approve, reject and pause this Allowance, and nothing else: sign in your wallet (free)…');
-      const s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'guard', account, allowance }));
-      if (s.status !== 'completed') throw new Error('Setup failed ' + tx(s.tx));
-    } else {
-      step('Let you sign approvals and our relay pay the gas: sign in your wallet (free)…');
-      const s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account, allowance }));
-      if (s.status !== 'completed') throw new Error('Setup failed ' + tx(s.tx));
-      return;
-    }
-    await new Promise(r => setTimeout(r, 3000));
+  for (let i = 0; i < 20; i++) {
+    const p = await api('/api/blox/prepare', { kind: 'setup', account, allowance });
+    if (p.done) return;
+    step((p.step === 'guard' ? 'Tell the account which Allowance functions it may call' : 'Give you (and our relay) permission to use them') + ' · ' + p.steps_left + ' signature' + (p.steps_left > 1 ? 's' : '') + ' left. Sign in your wallet (free)…');
+    const s = await signAndSubmit(p);
+    if (s.status !== 'completed') throw new Error('Setup step failed ' + tx(s.tx) + '. Reload the dashboard and press Finish setup.');
   }
+}
+/** Send a direct transaction from the owner wallet to the account (time-locked request / approve / cancel). */
+async function sendAccountTx(t) {
+  const w = await wallet();
+  const hash = await w.sendTransaction({ to: t.to, data: t.data, gas: BigInt(t.gas) });
+  const r = await pub.waitForTransactionReceipt({ hash });
+  if (r.status !== 'success') throw new Error('Refused onchain ' + tx(hash));
+  return hash;
 }
 const label = id => { try { const s = hexToString(id).replace(/\\0+$/, ''); return /^[\\x20-\\x7e]+$/.test(s) ? s : id.slice(0,10)+'…'; } catch { return id.slice(0,10)+'…'; } };
 `;
@@ -207,7 +206,7 @@ export function claimPage(agent: string) {
 </div>
 <p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" style="width:100%;background:#0c110f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:13px ui-monospace,monospace">${DEMO_PAYEE}</textarea></p>
 <p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
-<p><label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="blox" checked style="width:auto;margin-top:3px"><span><b>Govern with Bloxchain</b> <span class="muted">(recommended)</span><br><span class="muted">Your Allowance is owned by a Bloxchain smart account instead of your wallet directly. Approvals become free signatures, and the account can only approve, reject or pause this Allowance: even a signature tricked out of you can't withdraw funds or touch anything else. Two transactions and two free signatures instead of one transaction.</span></span></label></p>
+<div class="box" style="margin:14px 0"><b>Protected by Bloxchain</b><br><span class="muted">Your Allowance is owned by a Bloxchain smart account that only you control. Approving, rejecting, pausing and revoking are free signatures. Anything that moves money or loosens the rules (withdrawals, new payees, new limits) waits 24 hours, and you can cancel it in that window, so even a signature or transaction tricked out of you can't drain the budget. Setup: two transactions, then a few free signatures.</span></div>
 <div class="row"><button id="go">Connect wallet &amp; confirm</button><span id="status" class="muted"></span></div>
 </div>`,
     shared +
@@ -221,9 +220,8 @@ $('go').onclick = async () => {
     const w = await wallet();
     const u = v => parseUnits(String(v), 6);
     const payees = $('payees').value.split(/\\s+/).filter(Boolean).map(getAddress);
-    const governed = $('blox').checked;
-    const n = governed ? 4 : 1; let k = 0;
-    const step = m => say((n > 1 ? (++k) + '/' + n + ' · ' : '') + m);
+    const governed = true;
+    const step = m => say(m);
     const owner = governed ? await mintBlox(w, step) : w.account.address;
     const setup = {
       owner, agent,
@@ -254,7 +252,12 @@ export function ownerPage(allowance: string) {
 <div class="kv" id="kv"></div>
 <div class="box" id="gov" style="margin-top:16px"></div>
 <h2>Waiting for you</h2><div class="box"><table><thead><tr><th>Request</th><th>Type</th><th>Amount</th><th>To</th><th></th></tr></thead><tbody id="pending"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div>
-<h2>Controls</h2><div class="row"><button class="ghost" id="pause">Pause</button><button class="ghost" id="unpause">Unpause</button><button class="bad" id="revoke">Revoke agent forever</button><button class="ghost" id="rogue" style="display:none">Try a forbidden withdraw</button></div>
+<div id="tl" style="display:none"><h2>Withdraw or change rules <span class="muted" style="font-size:14px;font-weight:600">· 24h time lock</span></h2>
+<div class="box"><div class="grid"><div><label>Withdraw mUSDC</label><input id="wamt" placeholder="amount"></div><div><label>to</label><input id="wto" placeholder="your wallet"></div><div><label>&nbsp;</label><button id="wgo" class="ghost">Request withdrawal</button></div></div>
+<div class="grid" style="margin-top:10px"><div><label>Allow a new payee</label><input id="padd" placeholder="0x…"></div><div><label>&nbsp;</label><button id="pgo" class="ghost">Request</button></div></div>
+<p class="muted" style="margin-top:10px">Requests are a wallet transaction to your Bloxchain account. They can be approved only after 24 hours, and cancelled any time before.</p>
+<table><thead><tr><th>Request</th><th>Unlocks</th><th></th></tr></thead><tbody id="tlrows"><tr><td colspan="3" class="muted">Nothing time-locked.</td></tr></tbody></table></div></div>
+<h2>Controls</h2><div class="row"><button class="ghost" id="pause">Pause</button><button class="ghost" id="unpause">Unpause</button><button class="bad" id="revoke">Revoke agent forever</button><button class="ghost" id="rogue" style="display:none">Try an instant withdraw (refused)</button></div>
 <p><span id="status" class="muted"></span></p>`,
     shared +
       `
@@ -277,10 +280,11 @@ async function load() {
   $('gov').innerHTML = governed && !ready
     ? '<b class="pend">Bloxchain setup unfinished</b> <span class="muted">· account '+owner.slice(0,10)+'… owns this Allowance but isn\'t configured yet, so approvals can\'t go through.</span><div class="row" style="margin-top:10px"><button id="finish">Finish setup (free signatures)</button></div>'
     : governed
-    ? '<b class="ok">Governed by Bloxchain</b> <span class="muted">· account <a target="_blank" href="https://sepolia.etherscan.io/address/'+owner+'">'+owner.slice(0,10)+'…</a>. Approvals are free signatures in your wallet; the account only lets them reach approve / reject / pause / unpause on this Allowance. Anything else is refused onchain.</span>'
+    ? '<b class="ok">Protected by Bloxchain</b> <span class="muted">· account <a target="_blank" href="https://sepolia.etherscan.io/address/'+owner+'">'+owner.slice(0,10)+'…</a>. Approve, reject, pause and revoke are free signatures. Withdrawals and rule changes wait 24 hours and can be cancelled. Nothing else can be called.</span>'
     : '<b>Owner</b> <span class="mono muted">'+owner+'</span><br><span class="muted">Upgrade to a Bloxchain governed account: approvals become gasless signatures, and the account refuses any call it wasn\\'t configured for (no withdrawals, no other contracts).</span><div class="row" style="margin-top:10px"><button id="upgrade">Govern with Bloxchain</button></div>';
   $('rogue').style.display = governed ? '' : 'none';
-  $('revoke').style.display = governed ? 'none' : '';
+  $('tl').style.display = governed && ready ? '' : 'none';
+  if (governed && ready) loadTimelocks();
   if ($('upgrade')) $('upgrade').onclick = upgrade;
   if ($('finish')) $('finish').onclick = () => configureBlox(owner, A.address, m => say(m)).then(() => { say('Bloxchain setup finished.', 'ok'); safeLoad(); }).catch(e => say(e.shortMessage || e.message, 'err'));
   const rows = [];
@@ -328,7 +332,31 @@ async function upgrade() {
 }
 
 $('pause').onclick = () => act('pause'); $('unpause').onclick = () => act('unpause');
-$('revoke').onclick = () => governed ? say('Revoke isn\\'t enabled for the Bloxchain account; use Pause.', 'pend') : act('revoke');
+$('revoke').onclick = () => act('revoke');
+async function loadTimelocks() {
+  const rows = await api('/api/blox/timelocks/' + owner).catch(() => []);
+  const now = Date.now() / 1000;
+  $('tlrows').innerHTML = rows.map(r => {
+    const left = r.releaseTime - now;
+    const when = left > 0 ? Math.floor(left / 3600) + 'h ' + Math.floor(left % 3600 / 60) + 'm' : '<span class="ok">ready</span>';
+    return '<tr><td class="mono">'+r.call+'</td><td>'+when+'</td><td class="row"><button data-tl="approve" data-id="'+r.txId+'"'+(left > 0 ? ' disabled title="Unlocks after 24 hours"' : '')+'>Approve</button><button class="ghost" data-tl="cancel" data-id="'+r.txId+'">Cancel</button></td></tr>';
+  }).join('') || '<tr><td colspan="3" class="muted">Nothing time-locked.</td></tr>';
+  document.querySelectorAll('[data-tl]').forEach(b => b.onclick = () => timelock(b.dataset.tl, { txId: b.dataset.id }));
+}
+async function timelock(op, extra) {
+  try {
+    say((op === 'request' ? 'Request' : op === 'approve' ? 'Approve' : 'Cancel') + ': confirm the transaction in your wallet…');
+    const t = await api('/api/blox/prepare', { kind: 'timelock', account: owner, allowance: A.address, op, ...extra });
+    const h = await sendAccountTx(t);
+    say(op === 'request' ? 'Requested. It unlocks in 24 hours; cancel it any time before. ' + tx(h) : (op === 'approve' ? 'Done. ' : 'Cancelled. ') + tx(h), 'ok');
+    safeLoad();
+  } catch (e) { say(e.shortMessage || e.message, 'err'); }
+}
+$('wgo').onclick = async () => {
+  const to = $('wto').value.trim() || (await wallet()).account.address;
+  timelock('request', { fn: 'withdraw', args: [getAddress(to), parseUnits($('wamt').value || '0', 6).toString()] });
+};
+$('pgo').onclick = () => timelock('request', { fn: 'setPayee', args: [getAddress($('padd').value.trim()), true] });
 $('rogue').onclick = () => act('withdraw');
 const safeLoad = () => load().catch(e => say('Could not load: ' + (e.shortMessage || e.message), 'err'));
 safeLoad(); setInterval(safeLoad, 15000);`,

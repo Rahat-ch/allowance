@@ -175,6 +175,16 @@ contract AllowanceTest is Test {
         assertEq(usdc.balanceOf(owner), 90e6);
     }
 
+    function test_autoSpendCannotUseHeldFunds() public {
+        vm.startPrank(owner);
+        a.setPolicy(Allowance.Policy({dailyCap: 100e6, autoLimit: 5e6, hardCeiling: 50e6, velocityLimit: 10}));
+        vm.stopPrank();
+        _spend("big", shop, 48e6); // pending, holds 48 of 50
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(Allowance.InsufficientFree.selector, 5e6, 2e6));
+        a.spend("small", shop, 5e6, "");
+    }
+
     function test_approveRechecksAllowlist() public {
         _spend("r1", shop, 10e6);
         vm.startPrank(owner);

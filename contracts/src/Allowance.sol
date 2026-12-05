@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {PoolKey, ISwapper} from "./uniswap/IV4.sol";
 
 /// @title Allowance
 /// @notice One Owner's budget for exactly one Agent, in a single ERC-20 token, governed by one Policy.
@@ -38,13 +39,26 @@ contract Allowance is ReentrancyGuard {
         Cancelled // ended by Revoke
     }
 
+    enum Kind {
+        Pay, // send `amount` of token to `payee`
+        Swap // swap `amount` of token into `payee` (= tokenOut) via Uniswap v4; output stays here
+    }
+
     struct Request {
-        address payee;
-        uint128 amount;
+        address payee; // Pay: recipient. Swap: tokenOut.
+        uint128 amount; // Pay: amount paid. Swap: amountIn of token.
         uint64 requestedAt;
         uint64 reservedHour; // bucket holding its Reservation
         Status status;
         bytes32 memoHash;
+        Kind kind;
+        uint128 minAmountOut; // Swap only
+    }
+
+    /// Owner-allowed Uniswap v4 pool for swapping token -> tokenOut (hooks always none).
+    struct SwapPool {
+        uint24 fee;
+        int24 tickSpacing; // 0 = not allowed
     }
 
     // ---------------------------------------------------------------- constants
@@ -78,6 +92,10 @@ contract Allowance is ReentrancyGuard {
     /// Sum of Pending amounts: funds the Owner can't withdraw.
     uint256 public held;
 
+    /// Contract that executes swaps (UniswapV4Swapper). Set by the Owner.
+    address public swapper;
+    mapping(address => SwapPool) public swapPools; // tokenOut => pool
+
     // ---------------------------------------------------------------- events
 
     event SpendPaid(bytes32 indexed requestId, address indexed payee, uint256 amount, bool byOwner);
@@ -91,6 +109,20 @@ contract Allowance is ReentrancyGuard {
     event Revoked(uint256 cancelled);
     event AgentSet(address indexed agent, uint64 expiry);
     event Withdrawn(address indexed to, uint256 amount);
+    event SwapExecuted(
+        bytes32 indexed requestId, address indexed tokenOut, uint256 amountIn, uint256 amountOut, bool byOwner
+    );
+    event SwapPending(
+        bytes32 indexed requestId,
+        address indexed tokenOut,
+        uint256 amountIn,
+        uint256 minAmountOut,
+        uint256 expiresAt,
+        string memo
+    );
+    event SwapperSet(address indexed swapper);
+    event SwapPoolSet(address indexed tokenOut, uint24 fee, int24 tickSpacing);
+    event TokenWithdrawn(address indexed token, address indexed to, uint256 amount);
 
     // ---------------------------------------------------------------- errors (Blocked reasons)
 
@@ -109,6 +141,10 @@ contract Allowance is ReentrancyGuard {
     error InvalidPolicy();
     error NotPending(bytes32 requestId, Status status);
     error InsufficientFree(uint256 requested, uint256 free);
+    error UnknownSwapPool(address tokenOut);
+    error NoSwapper();
+    error SwapSlippage(uint256 amountOut, uint256 minAmountOut);
+    error SwapOverspent(uint256 spent, uint256 amountIn);
 
     // ---------------------------------------------------------------- setup
 
@@ -154,31 +190,23 @@ contract Allowance is ReentrancyGuard {
 
         Request storage r = _requests[requestId];
         if (r.status != Status.None) {
-            if (r.payee != payee || r.amount != amount || r.memoHash != keccak256(bytes(memo))) {
+            if (r.kind != Kind.Pay || r.payee != payee || r.amount != amount || r.memoHash != keccak256(bytes(memo))) {
                 revert IdempotencyConflict(requestId);
             }
             _applyExpiry(requestId, r);
             return r.status;
         }
 
-        _check(payee, amount);
-
-        uint256 hour = block.timestamp / HOUR;
-        reservedIn[hour] += amount;
-        countIn[hour] += 1;
-
-        r.payee = payee;
-        r.amount = uint128(amount);
-        r.requestedAt = uint64(block.timestamp);
-        r.reservedHour = uint64(hour);
-        r.memoHash = keccak256(bytes(memo));
+        _check(payee, amount, false);
+        // Never pay out of funds held for Pending requests.
+        if (amount > _free()) revert InsufficientFree(amount, _free());
+        _record(r, payee, amount, memo);
 
         if (amount <= policy.autoLimit) {
             r.status = Status.Paid;
             token.safeTransfer(payee, amount);
             emit SpendPaid(requestId, payee, amount, false);
         } else {
-            if (amount > _free()) revert InsufficientFree(amount, _free());
             r.status = Status.Pending;
             held += amount;
             _open.add(requestId);
@@ -187,18 +215,67 @@ contract Allowance is ReentrancyGuard {
         return r.status;
     }
 
+    /// @notice The Agent asks to swap `amountIn` of `token` into an Owner-allowed `tokenOut` via Uniswap v4.
+    ///         Same guardrails as `spend` (amountIn counts as the amount). The output stays in this contract.
+    /// @param minAmountOut Least tokenOut to accept; also used if the Owner approves it later.
+    /// @return status Paid (swapped now, at or below the Auto Limit) or Pending (waiting for the Owner).
+    function swap(bytes32 requestId, address tokenOut, uint256 amountIn, uint256 minAmountOut, string calldata memo)
+        external
+        nonReentrant
+        returns (Status status)
+    {
+        if (msg.sender != agent) revert NotAgent();
+        if (requestId == bytes32(0) || amountIn == 0 || minAmountOut > type(uint128).max) revert InvalidRequest();
+
+        Request storage r = _requests[requestId];
+        if (r.status != Status.None) {
+            if (
+                r.kind != Kind.Swap || r.payee != tokenOut || r.amount != amountIn || r.minAmountOut != minAmountOut
+                    || r.memoHash != keccak256(bytes(memo))
+            ) revert IdempotencyConflict(requestId);
+            _applyExpiry(requestId, r);
+            return r.status;
+        }
+
+        _check(tokenOut, amountIn, true);
+        if (amountIn > _free()) revert InsufficientFree(amountIn, _free());
+        _record(r, tokenOut, amountIn, memo);
+        r.kind = Kind.Swap;
+        r.minAmountOut = uint128(minAmountOut);
+
+        if (amountIn <= policy.autoLimit) {
+            r.status = Status.Paid;
+            uint256 out = _swap(tokenOut, amountIn, minAmountOut);
+            emit SwapExecuted(requestId, tokenOut, amountIn, out, false);
+        } else {
+            r.status = Status.Pending;
+            held += amountIn;
+            _open.add(requestId);
+            emit SwapPending(requestId, tokenOut, amountIn, minAmountOut, block.timestamp + PENDING_TTL, memo);
+        }
+        return r.status;
+    }
+
     /// @notice What `spend` would do right now, without doing it. Reverts with the same Blocked error.
     function preview(address payee, uint256 amount) external view returns (Status) {
-        _check(payee, amount);
+        _check(payee, amount, false);
         return amount <= policy.autoLimit ? Status.Paid : Status.Pending;
+    }
+
+    /// @notice What `swap` would do right now (guardrails only, not price). Reverts with the same Blocked error.
+    function previewSwap(address tokenOut, uint256 amountIn) external view returns (Status) {
+        _check(tokenOut, amountIn, true);
+        return amountIn <= policy.autoLimit ? Status.Paid : Status.Pending;
     }
 
     // ---------------------------------------------------------------- owner: decisions
 
-    /// @notice Approve a Pending spend and pay it now. Allowlist and Hard Ceiling are re-checked.
+    /// @notice Approve a Pending spend (pay it) or swap (execute it with its stored minAmountOut) now.
+    ///         Allowlist / allowed pool and Hard Ceiling are re-checked.
     function approve(bytes32 requestId) external onlyOwner nonReentrant {
         Request storage r = _decidable(requestId);
-        if (!isPayee[r.payee]) revert UnknownPayee(r.payee);
+        bool isSwap = r.kind == Kind.Swap;
+        if (isSwap ? swapPools[r.payee].tickSpacing == 0 : !isPayee[r.payee]) _revertUnknown(r.payee, isSwap);
         if (r.amount > policy.hardCeiling) revert OverHardCeiling(r.amount, policy.hardCeiling);
         if (revoked) revert IsRevoked();
 
@@ -212,8 +289,13 @@ contract Allowance is ReentrancyGuard {
         held -= r.amount;
         _open.remove(requestId);
         r.status = Status.Paid;
-        token.safeTransfer(r.payee, r.amount);
-        emit SpendPaid(requestId, r.payee, r.amount, true);
+        if (isSwap) {
+            uint256 out = _swap(r.payee, r.amount, r.minAmountOut);
+            emit SwapExecuted(requestId, r.payee, r.amount, out, true);
+        } else {
+            token.safeTransfer(r.payee, r.amount);
+            emit SpendPaid(requestId, r.payee, r.amount, true);
+        }
     }
 
     function reject(bytes32 requestId) external onlyOwner {
@@ -268,6 +350,26 @@ contract Allowance is ReentrancyGuard {
         emit PayeeSet(payee, allowed);
     }
 
+    function setSwapper(address swapper_) external onlyOwner {
+        swapper = swapper_;
+        emit SwapperSet(swapper_);
+    }
+
+    /// @notice Allow swapping into `tokenOut` through the v4 pool (token, tokenOut, fee, tickSpacing, no hooks).
+    ///         tickSpacing 0 disallows it.
+    function setSwapPool(address tokenOut, uint24 fee, int24 tickSpacing) external onlyOwner {
+        if (tokenOut == address(token) || tokenOut == address(0) || tickSpacing < 0) revert InvalidRequest();
+        swapPools[tokenOut] = SwapPool(fee, tickSpacing);
+        emit SwapPoolSet(tokenOut, fee, tickSpacing);
+    }
+
+    /// @notice Withdraw any token other than the budget token (e.g. swap output).
+    function withdrawToken(IERC20 t, address to, uint256 amount) external onlyOwner nonReentrant {
+        if (t == token) revert InvalidRequest();
+        t.safeTransfer(to, amount);
+        emit TokenWithdrawn(address(t), to, amount);
+    }
+
     /// @notice Withdraw funds not held by Pending spends.
     function withdraw(address to, uint256 amount) external onlyOwner nonReentrant {
         uint256 avail = _free();
@@ -309,11 +411,12 @@ contract Allowance is ReentrancyGuard {
 
     // ---------------------------------------------------------------- internal
 
-    function _check(address payee, uint256 amount) internal view {
+    /// @param target Pay: payee. Swap: tokenOut.
+    function _check(address target, uint256 amount, bool isSwap) internal view {
         if (revoked) revert IsRevoked();
         if (paused) revert IsPaused();
         if (block.timestamp >= agentExpiry) revert AgentExpired(agentExpiry);
-        if (!isPayee[payee]) revert UnknownPayee(payee);
+        if (isSwap ? swapPools[target].tickSpacing == 0 : !isPayee[target]) _revertUnknown(target, isSwap);
         Policy memory p = policy;
         if (amount > p.hardCeiling) revert OverHardCeiling(amount, p.hardCeiling);
 
@@ -341,6 +444,51 @@ contract Allowance is ReentrancyGuard {
             uint256 retryAfter = countIn[now_] < p.velocityLimit ? (now_ + 1) * HOUR : (now_ + VELOCITY_BUCKETS) * HOUR;
             revert VelocityExceeded(vUsed, p.velocityLimit, retryAfter);
         }
+    }
+
+    function _revertUnknown(address target, bool isSwap) internal pure {
+        if (isSwap) revert UnknownSwapPool(target);
+        revert UnknownPayee(target);
+    }
+
+    /// Reserves against the Daily Cap and Velocity and fills the common Request fields.
+    function _record(Request storage r, address target, uint256 amount, string calldata memo) internal {
+        uint256 hour = block.timestamp / HOUR;
+        reservedIn[hour] += amount;
+        countIn[hour] += 1;
+        r.payee = target;
+        r.amount = uint128(amount);
+        r.requestedAt = uint64(block.timestamp);
+        r.reservedHour = uint64(hour);
+        r.memoHash = keccak256(bytes(memo));
+    }
+
+    /// Swaps exactly-in through the Owner's swapper and pool; the contract builds the call itself and
+    /// checks real balance changes rather than trusting the swapper.
+    function _swap(address tokenOut, uint256 amountIn, uint256 minAmountOut) internal returns (uint256 out) {
+        address s = swapper;
+        if (s == address(0)) revert NoSwapper();
+        SwapPool memory p = swapPools[tokenOut];
+        bool zeroForOne = address(token) < tokenOut;
+        PoolKey memory key = PoolKey({
+            currency0: zeroForOne ? address(token) : tokenOut,
+            currency1: zeroForOne ? tokenOut : address(token),
+            fee: p.fee,
+            tickSpacing: p.tickSpacing,
+            hooks: address(0)
+        });
+
+        IERC20 tOut = IERC20(tokenOut);
+        uint256 inBefore = token.balanceOf(address(this));
+        uint256 outBefore = tOut.balanceOf(address(this));
+        token.forceApprove(s, amountIn);
+        ISwapper(s).swapExactIn(key, zeroForOne, amountIn, minAmountOut, address(this));
+        token.forceApprove(s, 0);
+
+        uint256 spent = inBefore - token.balanceOf(address(this));
+        if (spent > amountIn) revert SwapOverspent(spent, amountIn);
+        out = tOut.balanceOf(address(this)) - outBefore;
+        if (out < minAmountOut) revert SwapSlippage(out, minAmountOut);
     }
 
     function _decidable(bytes32 requestId) internal returns (Request storage r) {

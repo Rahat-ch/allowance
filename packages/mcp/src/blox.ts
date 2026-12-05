@@ -29,6 +29,7 @@ import {
   getOfficialBasicMint,
   getOfficialAddress,
   basicFactorySendGasLimit,
+  flowReadiness,
   GuardConfigActionType,
   RoleConfigActionType,
   encodeRegisterFunction,
@@ -143,6 +144,25 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
       } catch {
         return false;
       }
+    },
+
+    /**
+     * How far setup got, so the UI can resume: guard = functions registered and the Allowance whitelisted,
+     * role = owner may sign and the relay may broadcast. Checked on approve(); the batches set all four together.
+     */
+    async readiness(account: Address, allowance: Address) {
+      const { gc } = asOwner(await ownerOf(account), account);
+      const r: any = await flowReadiness(gc as any, {
+        selector: sel("approve(bytes32)"),
+        targets: [allowance],
+        accountAddress: account,
+        roles: [
+          { role: EngineBlox.OWNER_ROLE, actions: [TxAction.SIGN_META_REQUEST_AND_APPROVE] },
+          { role: EngineBlox.BROADCASTER_ROLE, actions: [TxAction.EXECUTE_META_REQUEST_AND_APPROVE] },
+        ],
+      } as any);
+      const guard = r.schema.holds && r.whitelisted.every((w: any) => w.holds);
+      return { guard, role: guard && r.grants.every((g: any) => g.holds), ready: r.open as boolean, missing: r.missing as string[] };
     },
 
     /** Step 1 of setup: register Allowance's owner functions and whitelist the Allowance as their only target. */

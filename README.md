@@ -30,7 +30,7 @@ Set me up with Allowance: https://allowance.rahatcodes.com/agent.md
 
 1. **It provisions itself.** `POST /api/provision` returns an agent address and an MCP token. The server stores nothing: the agent's key is derived from the token and a server secret, and the factory records which Allowance belongs to which agent (`allowanceOfAgent`).
 2. **It connects.** Remote MCP with a bearer header, a token-in-path URL for clients that can't set headers, or a plain REST mirror (`POST /api/tools/<name>`).
-3. **It sends you a claim link.** You connect a wallet, review the limits and confirm once. `AllowanceFactory.createFor` creates the Allowance, makes you its owner, sets up the Uniswap pool, mints test mUSDC and sends the agent its gas, all in one transaction.
+3. **It sends you a claim link.** You connect a wallet, review the limits and confirm (with Bloxchain governance on by default: two transactions and two free signatures). `AllowanceFactory.createFor` creates the Allowance, makes you its owner, sets up the Uniswap pool, mints test mUSDC and sends the agent its gas, all in one transaction.
 4. **It tells you what it can do,** and pending requests come back with a link to your dashboard to approve them.
 
 ## Using it from any agent
@@ -96,7 +96,7 @@ An Allowance can be owned by a [Bloxchain](https://github.com/PracticalParticle/
 - **Bloxchain decides *who may call what*.** The account registers exactly four Allowance functions (`approve`, `reject`, `pause`, `unpause`), whitelists this Allowance as their only target, and grants the owner `SIGN_META_REQUEST_AND_APPROVE` and the relayer `EXECUTE_META_REQUEST_AND_APPROVE`. Anything else is refused onchain.
 - **Allowance decides *how much, to whom*.** Caps, ceilings, payees and pools, as above.
 
-The owner approves with a free EIP-712 signature in their wallet; the server, acting as the account's broadcaster, submits it. In the dashboard, "Govern with Bloxchain" does the whole setup (mint, guard batch, role batch, `transferOwnership`) from the browser. The same flow from the command line is [`scripts/blox.ts`](scripts/blox.ts).
+The owner approves with a free EIP-712 signature in their wallet; the server, acting as the account's broadcaster, submits it. It's on by default when you claim: the claim page mints your BasicAccount, creates the Allowance with the account as owner (`createFor`), then configures the account with two free signatures. An existing Allowance can be upgraded from the dashboard ("Govern with Bloxchain"), and a setup interrupted halfway can be finished there. The same flow from the command line is [`scripts/blox.ts`](scripts/blox.ts).
 
 | | Result | Tx |
 |---|---|---|

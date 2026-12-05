@@ -16,7 +16,7 @@ const pub = createPublicClient({ chain: sepolia, transport: http(rpc) });
 const w = createWalletClient({ chain: sepolia, transport: http(rpc), account: owner });
 const u = (v: string) => parseUnits(v, 6);
 const setup = {
-  owner: owner.address,
+  owner: (process.env.CLAIM_OWNER as Address | undefined) ?? owner.address, // CLAIM_OWNER: e.g. a Bloxchain account
   agent,
   agentExpiry: BigInt(Math.floor(Date.now() / 1000) + 7 * 86400),
   token: D.mockUSDC as Address,

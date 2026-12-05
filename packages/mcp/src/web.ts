@@ -147,6 +147,46 @@ async function wallet() {
   return createWalletClient({ chain: sepolia, transport: custom(window.ethereum), account: getAddress(account) });
 }
 const tx = h => '<a target="_blank" href="https://sepolia.etherscan.io/tx/' + h + '">view tx</a>';
+const api = async (path, body) => { const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
+/** Owner signs a Bloxchain meta-transaction in the wallet (EIP-712); the server, the account's relay, broadcasts it. */
+async function signAndSubmit(prep) {
+  const w = await wallet();
+  if (w.account.address.toLowerCase() !== prep.signer.toLowerCase()) throw new Error('Connect the owner wallet ' + prep.signer);
+  const signature = await window.ethereum.request({ method: 'eth_signTypedData_v4', params: [w.account.address, JSON.stringify(prep.typedData)] });
+  return api('/api/blox/submit', { id: prep.id, signature });
+}
+/** Mint a Bloxchain BasicAccount owned (and recoverable) by the wallet, with our relay as broadcaster. */
+async function mintBlox(w, step) {
+  const info = await api('/api/blox/info');
+  step('Create your Bloxchain account: confirm in your wallet…');
+  const mintAbi = [{ type:'function', name:'cloneBlox', stateMutability:'nonpayable', inputs:[{type:'address'},{type:'address'},{type:'address'},{type:'uint256'}], outputs:[{type:'address'}] }];
+  const h = await w.writeContract({ address: info.factory, abi: mintAbi, functionName: 'cloneBlox', args: [w.account.address, info.broadcaster, w.account.address, BigInt(info.timelockSec)], gas: BigInt(info.mintGas) });
+  const r = await pub.waitForTransactionReceipt({ hash: h });
+  const ev = r.logs.find(l => l.address.toLowerCase() === info.factory.toLowerCase() && l.topics.length === 4);
+  if (r.status !== 'success' || !ev) throw new Error('Account creation failed ' + tx(h));
+  const account = getAddress('0x' + ev.topics[2].slice(26));
+  for (let i = 0; i < 20 && !(await api('/api/blox/account/' + account)).isAccount; i++) await new Promise(r => setTimeout(r, 2000));
+  return account;
+}
+/** Configure the account for this Allowance, skipping whatever is already done. */
+async function configureBlox(account, allowance, step) {
+  for (let i = 0; i < 10; i++) {
+    let st;
+    try { st = await api('/api/blox/ready/' + account + '/' + allowance); } catch { st = { guard: false, role: false }; }
+    if (st.role) return;
+    if (!st.guard) {
+      step('Let the account approve, reject and pause this Allowance, and nothing else: sign in your wallet (free)…');
+      const s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'guard', account, allowance }));
+      if (s.status !== 'completed') throw new Error('Setup failed ' + tx(s.tx));
+    } else {
+      step('Let you sign approvals and our relay pay the gas: sign in your wallet (free)…');
+      const s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account, allowance }));
+      if (s.status !== 'completed') throw new Error('Setup failed ' + tx(s.tx));
+      return;
+    }
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
 const label = id => { try { const s = hexToString(id).replace(/\\0+$/, ''); return /^[\\x20-\\x7e]+$/.test(s) ? s : id.slice(0,10)+'…'; } catch { return id.slice(0,10)+'…'; } };
 `;
 
@@ -154,7 +194,7 @@ export function claimPage(agent: string) {
   return page(
     "Claim your agent's Allowance",
     `<div style="margin-bottom:18px"><a href="/" style="text-decoration:none;color:inherit">${WORDMARK_SVG}</a></div><div class="tag">Claim</div><h1>Give your agent a budget</h1>
-<p class="sub">Agent <code>${agent}</code> asked for an Allowance. Check the limits, then confirm once in your wallet. You'll be the owner, so only you can approve big spends, change the rules or take the money back.</p>
+<p class="sub">Agent <code>${agent}</code> asked for an Allowance. Check the limits, then confirm in your wallet. You stay in control: only you can approve big spends or pause the agent, and the agent's key never holds the money.</p>
 <div class="box" id="form">
 <div class="grid">
 <div><label>Auto-approve up to (USDC)</label><input id="auto" value="5"></div>
@@ -167,6 +207,7 @@ export function claimPage(agent: string) {
 </div>
 <p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" style="width:100%;background:#0c110f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:13px ui-monospace,monospace">${DEMO_PAYEE}</textarea></p>
 <p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
+<p><label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="blox" checked style="width:auto;margin-top:3px"><span><b>Govern with Bloxchain</b> <span class="muted">(recommended)</span><br><span class="muted">Your Allowance is owned by a Bloxchain smart account instead of your wallet directly. Approvals become free signatures, and the account can only approve, reject or pause this Allowance: even a signature tricked out of you can't withdraw funds or touch anything else. Two transactions and two free signatures instead of one transaction.</span></span></label></p>
 <div class="row"><button id="go">Connect wallet &amp; confirm</button><span id="status" class="muted"></span></div>
 </div>`,
     shared +
@@ -180,21 +221,26 @@ $('go').onclick = async () => {
     const w = await wallet();
     const u = v => parseUnits(String(v), 6);
     const payees = $('payees').value.split(/\\s+/).filter(Boolean).map(getAddress);
+    const governed = $('blox').checked;
+    const n = governed ? 4 : 1; let k = 0;
+    const step = m => say((n > 1 ? (++k) + '/' + n + ' · ' : '') + m);
+    const owner = governed ? await mintBlox(w, step) : w.account.address;
     const setup = {
-      owner: w.account.address, agent,
+      owner, agent,
       agentExpiry: BigInt(Math.floor(Date.now()/1000) + Number($('days').value) * 86400),
       token: D.mockUSDC,
       policy: { dailyCap: u($('daily').value), autoLimit: u($('auto').value), hardCeiling: u($('ceil').value), velocityLimit: Number($('vel').value) },
       payees, swapper: D.uniswapV4Swapper,
       pools: [{ tokenOut: D.mockWETH, fee: D.uniswap.pool.fee, tickSpacing: D.uniswap.pool.tickSpacing, minOutPerInWad: BigInt(D.uniswap.pool.minOutPerInWad) }],
     };
-    say('Confirm in your wallet…');
+    step('Create the Allowance' + (governed ? ', owned by your Bloxchain account' : '') + ': confirm in your wallet…');
     const hash = await w.writeContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'createFor', args: [setup, 0n, u($('fund').value)], value: parseEther(String($('gas').value)) });
     say('Creating your Allowance… ' + tx(hash));
     const r = await pub.waitForTransactionReceipt({ hash });
     if (r.status !== 'success') throw new Error('Transaction failed');
     const a = await pub.readContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'allowanceOfAgent', args: [agent] });
-    say('Done. Tell your agent you\\'re set up. Your dashboard: <a href="/owner/' + a + '">approve requests, pause, change limits</a>. ' + tx(hash), 'ok');
+    if (governed) await configureBlox(owner, a, step);
+    say('Done' + (governed ? ', governed by Bloxchain account ' + owner.slice(0,10) + '…' : '') + '. Tell your agent you\\'re set up. Your dashboard: <a href="/owner/' + a + '">approve requests, pause, change limits</a>. ' + tx(hash), 'ok');
   } catch (e) { say(e.shortMessage || e.message, 'err'); $('go').disabled = false; }
 };`,
   );
@@ -214,8 +260,7 @@ export function ownerPage(allowance: string) {
       `
 const A = { address: getAddress('${allowance}'), abi: ABI.allowance };
 const read = (fn, args=[]) => pub.readContract({ ...A, functionName: fn, args });
-const api = async (path, body) => { const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
-let owner, governed = false;
+let owner, governed = false, ready = true;
 
 async function load() {
   const [policy, used, available, bal, held, paused, revoked, expiry, ow, ids] = await Promise.all([
@@ -223,17 +268,21 @@ async function load() {
     read('held'), read('paused'), read('revoked'), read('agentExpiry'), read('owner'), read('openRequests')]);
   owner = ow;
   governed = (await api('/api/blox/account/' + owner)).isAccount;
+  ready = !governed || (await api('/api/blox/ready/' + owner + '/' + A.address).catch(() => ({ role: true }))).role;
   const f = v => formatUnits(v, 6);
   const p = Array.isArray(policy) ? { dailyCap: policy[0], autoLimit: policy[1], hardCeiling: policy[2], velocityLimit: policy[3] } : policy;
   const status = revoked ? '<b class="err">revoked</b>' : paused ? '<b class="pend">paused</b>' : '<b class="ok">active</b>';
   $('kv').innerHTML = [['Status', status], ['Balance', f(bal) + ' mUSDC'], ['Left today', f(available)], ['Used today', f(used)], ['Auto-approve ≤', f(p.autoLimit)], ['Hard ceiling', f(p.hardCeiling)], ['Daily cap', f(p.dailyCap)], ['Held for pending', f(held)], ['Agent expires', new Date(Number(expiry)*1000).toLocaleDateString()]]
     .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('');
-  $('gov').innerHTML = governed
+  $('gov').innerHTML = governed && !ready
+    ? '<b class="pend">Bloxchain setup unfinished</b> <span class="muted">· account '+owner.slice(0,10)+'… owns this Allowance but isn\'t configured yet, so approvals can\'t go through.</span><div class="row" style="margin-top:10px"><button id="finish">Finish setup (free signatures)</button></div>'
+    : governed
     ? '<b class="ok">Governed by Bloxchain</b> <span class="muted">· account <a target="_blank" href="https://sepolia.etherscan.io/address/'+owner+'">'+owner.slice(0,10)+'…</a>. Approvals are free signatures in your wallet; the account only lets them reach approve / reject / pause / unpause on this Allowance. Anything else is refused onchain.</span>'
     : '<b>Owner</b> <span class="mono muted">'+owner+'</span><br><span class="muted">Upgrade to a Bloxchain governed account: approvals become gasless signatures, and the account refuses any call it wasn\\'t configured for (no withdrawals, no other contracts).</span><div class="row" style="margin-top:10px"><button id="upgrade">Govern with Bloxchain</button></div>';
   $('rogue').style.display = governed ? '' : 'none';
   $('revoke').style.display = governed ? 'none' : '';
   if ($('upgrade')) $('upgrade').onclick = upgrade;
+  if ($('finish')) $('finish').onclick = () => configureBlox(owner, A.address, m => say(m)).then(() => { say('Bloxchain setup finished.', 'ok'); safeLoad(); }).catch(e => say(e.shortMessage || e.message, 'err'));
   const rows = [];
   for (const id of ids) {
     const r = await read('getRequest', [id]);
@@ -244,19 +293,11 @@ async function load() {
   document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, b.dataset.id));
 }
 
-/** Owner signs a Bloxchain meta-transaction in the wallet (EIP-712); the server broadcasts it. */
-async function signAndSubmit(prep) {
-  const w = await wallet();
-  if (w.account.address.toLowerCase() !== prep.signer.toLowerCase()) throw new Error('Connect the owner wallet ' + prep.signer);
-  say('Sign in your wallet (free, no gas)…');
-  const signature = await window.ethereum.request({ method: 'eth_signTypedData_v4', params: [w.account.address, JSON.stringify(prep.typedData)] });
-  say('Broadcasting through the Bloxchain account…');
-  return api('/api/blox/submit', { id: prep.id, signature });
-}
-
 async function act(fn, requestId) {
   try {
     if (governed) {
+      if (!ready) throw new Error('Finish the Bloxchain setup first (button above).');
+      say('Sign in your wallet (free, no gas)… then our relay broadcasts it.');
       const r = await signAndSubmit(await api('/api/blox/prepare', { kind: 'call', account: owner, allowance: A.address, fn, request_id: requestId }));
       say(fn + (r.status === 'completed' ? ' done via Bloxchain. ' : r.status === 'reverted' ? ' refused onchain by the Bloxchain account. ' : ' failed inside: ' + (r.error || '') + ' ') + tx(r.tx), r.status === 'completed' ? 'ok' : 'err');
     } else {
@@ -273,23 +314,12 @@ async function act(fn, requestId) {
 
 async function upgrade() {
   try {
-    const info = await api('/api/blox/info');
     const w = await wallet();
     if (w.account.address.toLowerCase() !== owner.toLowerCase()) throw new Error('Connect the owner wallet ' + owner);
-    say('1/4 · Create your Bloxchain account: confirm in your wallet…');
-    const mintAbi = [{ type:'function', name:'cloneBlox', stateMutability:'nonpayable', inputs:[{type:'address'},{type:'address'},{type:'address'},{type:'uint256'}], outputs:[{type:'address'}] }];
-    const h1 = await w.writeContract({ address: info.factory, abi: mintAbi, functionName: 'cloneBlox', args: [owner, info.broadcaster, owner, BigInt(info.timelockSec)], gas: BigInt(info.mintGas) });
-    const r1 = await pub.waitForTransactionReceipt({ hash: h1 });
-    const ev = r1.logs.find(l => l.address.toLowerCase() === info.factory.toLowerCase() && l.topics.length === 4);
-    if (r1.status !== 'success' || !ev) throw new Error('Account creation failed ' + tx(h1));
-    const account = getAddress('0x' + ev.topics[2].slice(26));
-    say('2/4 · Allow it to approve, reject and pause this Allowance: sign in your wallet…');
-    let s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'guard', account, allowance: A.address }));
-    if (s.status !== 'completed') throw new Error('Guard setup failed ' + tx(s.tx));
-    say('3/4 · Let you sign and our relayer broadcast: sign in your wallet…');
-    s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account, allowance: A.address }));
-    if (s.status !== 'completed') throw new Error('Role setup failed ' + tx(s.tx));
-    say('4/4 · Hand this Allowance to the account: confirm in your wallet…');
+    let k = 0; const step = m => say((++k) + '/4 · ' + m);
+    const account = await mintBlox(w, step);
+    await configureBlox(account, A.address, step);
+    step('Hand this Allowance to the account: confirm in your wallet…');
     const h4 = await w.writeContract({ ...A, functionName: 'transferOwnership', args: [account] });
     await pub.waitForTransactionReceipt({ hash: h4 });
     say('Governed by Bloxchain account ' + account + '. ' + tx(h4), 'ok');

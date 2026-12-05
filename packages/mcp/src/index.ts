@@ -101,6 +101,14 @@ if (!argv.includes("--http")) {
       if (path === "/api/blox/info") return sendJson(res, 200, blox.info());
       const bacct = path.match(/^\/api\/blox\/account\/(0x[0-9a-fA-F]{40})$/);
       if (bacct) return sendJson(res, 200, { isAccount: await blox.isAccount(bacct[1] as `0x${string}`) });
+      const bready = path.match(/^\/api\/blox\/ready\/(0x[0-9a-fA-F]{40})\/(0x[0-9a-fA-F]{40})$/);
+      if (bready) {
+        try {
+          return sendJson(res, 200, await blox.readiness(bready[1] as `0x${string}`, bready[2] as `0x${string}`));
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
       if (path === "/api/blox/prepare" || path === "/api/blox/submit") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "POST" });
         if (limited(`blox:${ipOf(req)}`, 120)) return sendJson(res, 429, { error: "slow down" });

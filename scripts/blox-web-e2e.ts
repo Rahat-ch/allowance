@@ -7,7 +7,11 @@ import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { allowanceAbi } from "../packages/core/src/index.ts";
 
-const [base, allowance] = process.argv.slice(2) as [string, Hex];
+// tsx scripts/blox-web-e2e.ts <baseUrl> <allowance> [request_id]   upgrade an existing Allowance (dashboard flow)
+// tsx scripts/blox-web-e2e.ts <baseUrl> claim <agent>               claim with "Govern with Bloxchain" (claim-page flow)
+const [base, allowanceArg, agentArg] = process.argv.slice(2) as [string, Hex, Hex];
+const claimMode = (allowanceArg as string) === "claim";
+let allowance = allowanceArg;
 const owner = privateKeyToAccount(readFileSync(`${homedir()}/.allowance/owner.key`, "utf8").trim() as Hex);
 const transport = http("https://ethereum-sepolia-rpc.publicnode.com");
 const pub = createPublicClient({ chain: sepolia, transport });
@@ -33,6 +37,19 @@ const ev = r1.logs.find((l) => l.address.toLowerCase() === info.factory.toLowerC
 const account = getAddress(`0x${ev.topics[2]!.slice(26)}`);
 console.log("1 mint", r1.status, account);
 for (;;) { if ((await api(`/api/blox/account/${account}`)).isAccount) break; await new Promise((r) => setTimeout(r, 2000)); }
+if (claimMode) {
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync("pnpm", ["-s", "tsx", "scripts/claim.ts", agentArg], { env: { ...process.env, CLAIM_OWNER: account }, encoding: "utf8" });
+  console.log("2 createFor (owner = account)", out.trim().split("\n").join(" | "));
+  allowance = out.match(/allowance: (0x[0-9a-fA-F]{40})/)![1] as Hex;
+  await new Promise((r) => setTimeout(r, 4000));
+  console.log("  readiness before", await api(`/api/blox/ready/${account}/${allowance}`).then((r) => ({ guard: r.guard, role: r.role })));
+  console.log("3 guard", await signSubmit(await api("/api/blox/prepare", { kind: "guard", account, allowance })));
+  console.log("4 role", await signSubmit(await api("/api/blox/prepare", { kind: "role", account, allowance })));
+  console.log("  readiness after", await api(`/api/blox/ready/${account}/${allowance}`).then((r) => ({ guard: r.guard, role: r.role, ready: r.ready })));
+  console.log(JSON.stringify({ allowance, account }));
+  process.exit(0);
+}
 console.log("2 guard", await signSubmit(await api("/api/blox/prepare", { kind: "guard", account, allowance })));
 console.log("3 role", await signSubmit(await api("/api/blox/prepare", { kind: "role", account, allowance })));
 const h4 = await w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "transferOwnership", args: [account] });

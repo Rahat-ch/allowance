@@ -29,7 +29,7 @@ contract AllowanceTest is Test {
         payees[0] = shop;
         vm.startPrank(owner);
         usdc.approve(address(factory), 50e6);
-        a = factory.create(agent, usdc, policy, payees, 50e6);
+        a = factory.create(agent, uint64(block.timestamp + 7 days), usdc, policy, payees, 50e6);
         vm.stopPrank();
     }
 
@@ -187,6 +187,24 @@ contract AllowanceTest is Test {
     function test_previewMatchesSpend() public view {
         assertEq(uint8(a.preview(shop, 5e6)), uint8(Allowance.Status.Paid));
         assertEq(uint8(a.preview(shop, 6e6)), uint8(Allowance.Status.Pending));
+    }
+
+    function test_agentExpires() public {
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(agent);
+        vm.expectPartialRevert(Allowance.AgentExpired.selector);
+        a.spend("r1", shop, 1e6, "");
+        vm.prank(owner);
+        a.setAgent(agent, uint64(block.timestamp + 1 days));
+        assertEq(uint8(_spend("r1", shop, 1e6)), uint8(Allowance.Status.Paid));
+    }
+
+    function test_setAgentReplacesKey() public {
+        vm.prank(owner);
+        a.setAgent(stranger, uint64(block.timestamp + 1 days));
+        vm.prank(agent);
+        vm.expectRevert(Allowance.NotAgent.selector);
+        a.spend("r1", shop, 1e6, "");
     }
 
     function test_invalidPolicyRejected() public {

@@ -62,6 +62,8 @@ contract Allowance is ReentrancyGuard {
     address public immutable owner;
     IERC20 public immutable token;
     address public agent;
+    /// Unix time after which the Agent can no longer spend: the Agent's access is temporary.
+    uint64 public agentExpiry;
 
     Policy public policy;
     bool public paused;
@@ -87,7 +89,7 @@ contract Allowance is ReentrancyGuard {
     event PayeeSet(address indexed payee, bool allowed);
     event Paused(bool paused);
     event Revoked(uint256 cancelled);
-    event AgentReplaced(address indexed oldAgent, address indexed newAgent);
+    event AgentSet(address indexed agent, uint64 expiry);
     event Withdrawn(address indexed to, uint256 amount);
 
     // ---------------------------------------------------------------- errors (Blocked reasons)
@@ -96,6 +98,7 @@ contract Allowance is ReentrancyGuard {
     error NotAgent();
     error IsPaused();
     error IsRevoked();
+    error AgentExpired(uint256 expiredAt);
     error UnknownPayee(address payee);
     error OverHardCeiling(uint256 amount, uint256 hardCeiling);
     /// @param retryAfter unix time from which it fits; 0 if it never can.
@@ -109,11 +112,20 @@ contract Allowance is ReentrancyGuard {
 
     // ---------------------------------------------------------------- setup
 
-    constructor(address owner_, address agent_, IERC20 token_, Policy memory policy_, address[] memory payees) {
-        if (owner_ == address(0) || agent_ == address(0) || address(token_) == address(0)) revert InvalidRequest();
+    constructor(
+        address owner_,
+        address agent_,
+        uint64 agentExpiry_,
+        IERC20 token_,
+        Policy memory policy_,
+        address[] memory payees
+    ) {
+        if (owner_ == address(0) || agent_ == address(0) || address(token_) == address(0)) {
+            revert InvalidRequest();
+        }
         owner = owner_;
-        agent = agent_;
         token = token_;
+        _setAgent(agent_, agentExpiry_);
         _setPolicy(policy_);
         for (uint256 i; i < payees.length; ++i) {
             isPayee[payees[i]] = true;
@@ -241,11 +253,10 @@ contract Allowance is ReentrancyGuard {
         emit Revoked(n);
     }
 
-    function replaceAgent(address newAgent) external onlyOwner {
+    /// @notice Replace the Agent's key and/or extend or shorten its access.
+    function setAgent(address newAgent, uint64 expiry) external onlyOwner {
         if (revoked) revert IsRevoked();
-        if (newAgent == address(0)) revert InvalidRequest();
-        emit AgentReplaced(agent, newAgent);
-        agent = newAgent;
+        _setAgent(newAgent, expiry);
     }
 
     function setPolicy(Policy calldata p) external onlyOwner {
@@ -301,6 +312,7 @@ contract Allowance is ReentrancyGuard {
     function _check(address payee, uint256 amount) internal view {
         if (revoked) revert IsRevoked();
         if (paused) revert IsPaused();
+        if (block.timestamp >= agentExpiry) revert AgentExpired(agentExpiry);
         if (!isPayee[payee]) revert UnknownPayee(payee);
         Policy memory p = policy;
         if (amount > p.hardCeiling) revert OverHardCeiling(amount, p.hardCeiling);
@@ -364,6 +376,13 @@ contract Allowance is ReentrancyGuard {
         ) revert InvalidPolicy();
         policy = p;
         emit PolicySet(p);
+    }
+
+    function _setAgent(address agent_, uint64 expiry) internal {
+        if (agent_ == address(0) || expiry <= block.timestamp) revert InvalidRequest();
+        agent = agent_;
+        agentExpiry = expiry;
+        emit AgentSet(agent_, expiry);
     }
 
     function _windowStart(uint256 now_, uint256 buckets) internal pure returns (uint256) {

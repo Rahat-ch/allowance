@@ -16,12 +16,13 @@ contract AllowanceFactory {
     /// @param funding Tokens pulled from the caller into the new Allowance (needs prior ERC-20 approval).
     function create(
         address agent,
+        uint64 agentExpiry,
         IERC20 token,
         Allowance.Policy calldata policy,
         address[] calldata payees,
         uint256 funding
     ) external returns (Allowance a) {
-        a = new Allowance(msg.sender, agent, token, policy, payees);
+        a = new Allowance(msg.sender, agent, agentExpiry, token, policy, payees);
         _byOwner[msg.sender].push(address(a));
         if (funding > 0) token.safeTransferFrom(msg.sender, address(a), funding);
         emit AllowanceCreated(msg.sender, agent, address(a), address(token));

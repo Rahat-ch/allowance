@@ -32,6 +32,9 @@ async function tx(p: Promise<Hex>, label: string) {
   return r;
 }
 
+// Owner's onchain price floor for mUSDC -> mWETH: never accept worse than 4000 mUSDC per mWETH
+// (pool is ~3000). Per base unit: 1e18 / 4000 / 1e6 = 2.5e8 => wad 2.5e26.
+const PRICE_FLOOR_WAD = 250_000_000n * 10n ** 18n;
 const policy = { dailyCap: u("100"), autoLimit: u("5"), hardCeiling: u("50"), velocityLimit: 20 };
 const funding = u("200");
 const expiry = BigInt(Math.floor(Date.now() / 1000) + 7 * 86400);
@@ -53,7 +56,7 @@ console.log("Allowance", allowance);
 
 await tx(w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "setSwapper", args: [d.uniswapV4Swapper as Address] }), "set swapper");
 await tx(
-  w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "setSwapPool", args: [d.mockWETH as Address, d.uniswap.pool.fee, d.uniswap.pool.tickSpacing] }),
+  w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "setSwapPool", args: [d.mockWETH as Address, d.uniswap.pool.fee, d.uniswap.pool.tickSpacing, PRICE_FLOOR_WAD] }),
   "allow mUSDC->mWETH pool",
 );
 const gas = await pub.getBalance({ address: agent.address });

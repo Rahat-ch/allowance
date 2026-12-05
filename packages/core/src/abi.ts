@@ -87,6 +87,19 @@ export const allowanceAbi = [
   },
   {
     "type": "function",
+    "name": "MAX_OPEN",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "PENDING_TTL",
     "inputs": [],
     "outputs": [
@@ -570,6 +583,11 @@ export const allowanceAbi = [
         "name": "tickSpacing",
         "type": "int24",
         "internalType": "int24"
+      },
+      {
+        "name": "minOutPerInWad",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [],
@@ -681,6 +699,11 @@ export const allowanceAbi = [
         "name": "tickSpacing",
         "type": "int24",
         "internalType": "int24"
+      },
+      {
+        "name": "minOutPerInWad",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -697,6 +720,13 @@ export const allowanceAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "sweepExpired",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -1072,6 +1102,12 @@ export const allowanceAbi = [
         "type": "int24",
         "indexed": false,
         "internalType": "int24"
+      },
+      {
+        "name": "minOutPerInWad",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
       }
     ],
     "anonymous": false
@@ -1302,6 +1338,17 @@ export const allowanceAbi = [
       },
       {
         "name": "minAmountOut",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "TooManyPending",
+    "inputs": [
+      {
+        "name": "open",
         "type": "uint256",
         "internalType": "uint256"
       }

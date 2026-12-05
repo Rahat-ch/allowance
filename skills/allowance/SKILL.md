@@ -5,16 +5,17 @@ description: Spend from an onchain Allowance — a budget a human gave you, enfo
 
 # Allowance
 
-A human (the **owner**) gave you a budget in a smart contract. You hold a key that can only *ask* the contract to spend; the contract decides. You cannot move the funds any other way, and nothing you do can loosen the rules.
+A human (the **owner**) gave you a budget in a smart contract. You hold a key that can only *ask* the contract to spend; the contract decides. You cannot move the funds any other way, and nothing you pass to it can loosen the rules.
 
 ## The rules (enforced onchain)
 
 - **Auto Limit**: a spend or swap at or below it executes immediately → `paid`.
 - **Above the Auto Limit, up to the Hard Ceiling**: it waits for the owner → `pending`. The owner approves or rejects it; it expires after 24h.
 - **Above the Hard Ceiling**: always refused → `blocked`, even with approval.
-- **Daily Cap**: total over any rolling 24 hours. Pending requests count against it as soon as you make them.
-- **Velocity**: a maximum number of spends per rolling hour.
-- **Payees**: you can only pay addresses the owner allowlisted. Swaps only into tokens the owner allowed.
+- **Daily Cap**: total over a rolling window of about 24 hours (counted in hourly buckets, so a spend can count for up to 25h). Pending requests count against it as soon as you make them.
+- **Velocity**: a maximum number of spends over the last one to two hours (hourly buckets).
+- **Pending queue**: at most 16 requests can wait for the owner at once.
+- **Payees**: you can only pay addresses the owner allowlisted. Swaps only into tokens the owner allowed, and never below the owner's onchain price floor for that pool, whatever slippage you ask for.
 - **Expiry**: your access ends at a set time. The owner can also pause or revoke you.
 
 Run `budget` first to see the actual numbers.
@@ -62,7 +63,7 @@ Any tool that can call a contract works; the CLI only adds readable errors. The 
 ```sh
 RPC=https://ethereum-sepolia-rpc.publicnode.com
 cast call $ALLOWANCE_ADDRESS "available()(uint256)" --rpc-url $RPC
-cast call $ALLOWANCE_ADDRESS "preview(address,uint256)(uint8)" <payee> 2500000 --rpc-url $RPC   # reverts with the reason if blocked
+cast call $ALLOWANCE_ADDRESS "preview(address,uint256)(uint8)" <payee> 2500000 --rpc-url $RPC   # 2 = would pay now, 1 = would wait; reverts with the reason if blocked
 cast send $ALLOWANCE_ADDRESS "spend(bytes32,address,uint256,string)" $(cast format-bytes32-string coffee-1) <payee> 2500000 "coffee" \
   --private-key $ALLOWANCE_AGENT_KEY --rpc-url $RPC
 cast call $ALLOWANCE_ADDRESS "getRequest(bytes32)((address,uint128,uint64,uint64,uint8,bytes32,uint8,uint128))" <id> --rpc-url $RPC

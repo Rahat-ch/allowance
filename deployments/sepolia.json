@@ -2,10 +2,14 @@
   "chainId": 11155111,
   "mockUSDC": "0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e",
   "mockWETH": "0x221172aF2b42F3571C443ca3B6f6da39613e174B",
-  "allowanceFactory": "0x3d7714E98f2FEDf83c7F365bd3191f71c47A6B88",
+  "allowanceFactory": "0x6693B26c5e1a604043dF00Aa3D2Da072b0E163C4",
   "uniswapV4Swapper": "0xF9c868b8EB3926149000CA1aA2A1F53742c9cA70",
   "uniswap": {
     "poolManager": "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
-    "pool": { "fee": 3000, "tickSpacing": 60, "hooks": "0x0000000000000000000000000000000000000000" }
+    "pool": {
+      "fee": 3000,
+      "tickSpacing": 60,
+      "hooks": "0x0000000000000000000000000000000000000000"
+    }
   }
 }

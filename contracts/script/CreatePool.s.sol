@@ -46,6 +46,8 @@ contract CreatePool is Script {
         console.log("fee", fee);
         console.log("tickSpacing", uint256(int256(tickSpacing)));
         console.log("position tokenId", tokenId);
-        console.log("Next: allowance.setSwapPool(token, fee, tickSpacing) and allowance.setSwapper(swapper)");
+        console.log(
+            "Next: allowance.setSwapPool(token, fee, tickSpacing, minOutPerInWad) and allowance.setSwapper(swapper)"
+        );
     }
 }

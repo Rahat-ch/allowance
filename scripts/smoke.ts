@@ -26,5 +26,6 @@ await call("allowance_spend", { payee: cfg.coffeeShop, amount: "60", request_id:
 await call("allowance_spend", { payee: "0x000000000000000000000000000000000000dEaD", amount: "1", request_id: `evil-${run}` });
 await call("allowance_quote_swap", { token_out: cfg.mockWETH, amount_in: "3" });
 await call("allowance_swap", { token_out: cfg.mockWETH, amount_in: "3", request_id: `swap-${run}` });
+await call("allowance_spend", { payee: cfg.coffeeShop, amount: "4", memo: "different", request_id: `small-${run}` });
 await call("allowance_list_pending");
 await c.close();

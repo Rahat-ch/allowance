@@ -60,7 +60,7 @@ contract AllowanceSwapTest is Test {
         usdc.approve(address(factory), 50e6);
         a = factory.create(agent, uint64(block.timestamp + 7 days), usdc, policy, payees, 50e6);
         a.setSwapper(address(swapper));
-        a.setSwapPool(address(weth), 3000, 60);
+        a.setSwapPool(address(weth), 3000, 60, 0);
         vm.stopPrank();
     }
 
@@ -136,7 +136,7 @@ contract AllowanceSwapTest is Test {
     function test_approveRechecksPool() public {
         _swap("s1", 10e6, 0);
         vm.startPrank(owner);
-        a.setSwapPool(address(weth), 0, 0);
+        a.setSwapPool(address(weth), 0, 0, 0);
         vm.expectRevert(abi.encodeWithSelector(Allowance.UnknownSwapPool.selector, address(weth)));
         a.approve("s1");
         vm.stopPrank();
@@ -224,13 +224,13 @@ contract AllowanceSwapTest is Test {
 
     function test_ownerConfigAndWithdrawToken() public {
         vm.expectRevert(Allowance.NotOwner.selector);
-        a.setSwapPool(address(weth), 500, 10);
+        a.setSwapPool(address(weth), 500, 10, 0);
         vm.expectRevert(Allowance.NotOwner.selector);
         a.setSwapper(address(1));
 
         vm.startPrank(owner);
         vm.expectRevert(Allowance.InvalidRequest.selector);
-        a.setSwapPool(address(usdc), 500, 10);
+        a.setSwapPool(address(usdc), 500, 10, 0);
         vm.stopPrank();
 
         _swap("s1", 2e6, 0);
@@ -245,5 +245,21 @@ contract AllowanceSwapTest is Test {
     function test_previewSwap() public view {
         assertEq(uint8(a.previewSwap(address(weth), 5e6)), uint8(Allowance.Status.Paid));
         assertEq(uint8(a.previewSwap(address(weth), 6e6)), uint8(Allowance.Status.Pending));
+    }
+
+    function test_ownerPriceFloorOverridesAgentMinOut() public {
+        // Owner floor: at least 1 token (1e18) per 1 USDC (1e6) => 1e12 per base unit => wad 1e30.
+        vm.prank(owner);
+        a.setSwapPool(address(weth), 3000, 60, 1e30);
+        swapper.setRate(1e11); // pool now pays 10x less
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(Allowance.SwapSlippage.selector, 5e17, 5e18));
+        a.swap("s1", address(weth), 5e6, 0, ""); // agent asks for minOut 0
+    }
+
+    function test_priceFloorAllowsFairSwap() public {
+        vm.prank(owner);
+        a.setSwapPool(address(weth), 3000, 60, 9e29); // 0.9 token per USDC
+        assertEq(uint8(_swap("s1", 5e6, 0)), uint8(Allowance.Status.Paid));
     }
 }

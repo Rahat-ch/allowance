@@ -58,7 +58,7 @@ contract AllowanceSwapForkTest is Test {
             2_000e6
         );
         a.setSwapper(address(swapper));
-        a.setSwapPool(address(weth), 3000, 60);
+        a.setSwapPool(address(weth), 3000, 60, 0);
         vm.stopPrank();
     }
 

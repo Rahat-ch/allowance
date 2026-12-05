@@ -38,7 +38,7 @@ export function createServer(client: AllowanceClient) {
         request_id: z
           .string()
           .min(1)
-          .max(64)
+          .max(66)
           .optional()
           .describe("Your idempotency key. Reuse it when retrying the same spend; it never pays twice."),
       },
@@ -78,7 +78,7 @@ export function createServer(client: AllowanceClient) {
         amount_in: z.string().regex(/^\d+(\.\d+)?$/).describe('Budget token to spend, e.g. "1.5"'),
         max_slippage_bps: z.number().int().min(1).max(1000).optional().describe("Default 100 (1%)"),
         memo: z.string().max(140).optional(),
-        request_id: z.string().min(1).max(64).optional(),
+        request_id: z.string().min(1).max(66).optional(),
       },
     },
     async (args) => json(await client.swap(args)),

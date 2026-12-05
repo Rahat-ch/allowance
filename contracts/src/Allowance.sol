@@ -59,6 +59,9 @@ contract Allowance is ReentrancyGuard {
     struct SwapPool {
         uint24 fee;
         int24 tickSpacing; // 0 = not allowed
+        /// Owner's price floor: every swap must return at least amountIn * minOutPerInWad / 1e18 of tokenOut
+        /// (base units), whatever minAmountOut the Agent asks for. 0 = no floor.
+        uint256 minOutPerInWad;
     }
 
     // ---------------------------------------------------------------- constants
@@ -70,6 +73,8 @@ contract Allowance is ReentrancyGuard {
     uint256 public constant VELOCITY_BUCKETS = 2;
     /// A Pending spend expires this long after it was requested.
     uint256 public constant PENDING_TTL = 24 hours;
+    /// Most requests that may wait for the Owner at once; bounds the cost of sweeping and revoking.
+    uint256 public constant MAX_OPEN = 16;
 
     // ---------------------------------------------------------------- state
 
@@ -121,7 +126,7 @@ contract Allowance is ReentrancyGuard {
         string memo
     );
     event SwapperSet(address indexed swapper);
-    event SwapPoolSet(address indexed tokenOut, uint24 fee, int24 tickSpacing);
+    event SwapPoolSet(address indexed tokenOut, uint24 fee, int24 tickSpacing, uint256 minOutPerInWad);
     event TokenWithdrawn(address indexed token, address indexed to, uint256 amount);
 
     // ---------------------------------------------------------------- errors (Blocked reasons)
@@ -145,6 +150,7 @@ contract Allowance is ReentrancyGuard {
     error NoSwapper();
     error SwapSlippage(uint256 amountOut, uint256 minAmountOut);
     error SwapOverspent(uint256 spent, uint256 amountIn);
+    error TooManyPending(uint256 open);
 
     // ---------------------------------------------------------------- setup
 
@@ -187,6 +193,7 @@ contract Allowance is ReentrancyGuard {
     {
         if (msg.sender != agent) revert NotAgent();
         if (requestId == bytes32(0) || amount == 0) revert InvalidRequest();
+        _sweepExpired();
 
         Request storage r = _requests[requestId];
         if (r.status != Status.None) {
@@ -207,6 +214,7 @@ contract Allowance is ReentrancyGuard {
             token.safeTransfer(payee, amount);
             emit SpendPaid(requestId, payee, amount, false);
         } else {
+            if (_open.length() >= MAX_OPEN) revert TooManyPending(_open.length());
             r.status = Status.Pending;
             held += amount;
             _open.add(requestId);
@@ -226,6 +234,7 @@ contract Allowance is ReentrancyGuard {
     {
         if (msg.sender != agent) revert NotAgent();
         if (requestId == bytes32(0) || amountIn == 0 || minAmountOut > type(uint128).max) revert InvalidRequest();
+        _sweepExpired();
 
         Request storage r = _requests[requestId];
         if (r.status != Status.None) {
@@ -248,6 +257,7 @@ contract Allowance is ReentrancyGuard {
             uint256 out = _swap(tokenOut, amountIn, minAmountOut);
             emit SwapExecuted(requestId, tokenOut, amountIn, out, false);
         } else {
+            if (_open.length() >= MAX_OPEN) revert TooManyPending(_open.length());
             r.status = Status.Pending;
             held += amountIn;
             _open.add(requestId);
@@ -259,12 +269,14 @@ contract Allowance is ReentrancyGuard {
     /// @notice What `spend` would do right now, without doing it. Reverts with the same Blocked error.
     function preview(address payee, uint256 amount) external view returns (Status) {
         _check(payee, amount, false);
+        if (amount > _freeAfterExpiry()) revert InsufficientFree(amount, _freeAfterExpiry());
         return amount <= policy.autoLimit ? Status.Paid : Status.Pending;
     }
 
     /// @notice What `swap` would do right now (guardrails only, not price). Reverts with the same Blocked error.
     function previewSwap(address tokenOut, uint256 amountIn) external view returns (Status) {
         _check(tokenOut, amountIn, true);
+        if (amountIn > _freeAfterExpiry()) revert InsufficientFree(amountIn, _freeAfterExpiry());
         return amountIn <= policy.autoLimit ? Status.Paid : Status.Pending;
     }
 
@@ -301,6 +313,11 @@ contract Allowance is ReentrancyGuard {
     function reject(bytes32 requestId) external onlyOwner {
         Request storage r = _decidable(requestId);
         _close(requestId, r, Status.Rejected);
+    }
+
+    /// @notice Anyone may release every expired Pending request at once.
+    function sweepExpired() external {
+        _sweepExpired();
     }
 
     /// @notice Anyone may apply a due expiry, releasing its Reservation.
@@ -357,10 +374,10 @@ contract Allowance is ReentrancyGuard {
 
     /// @notice Allow swapping into `tokenOut` through the v4 pool (token, tokenOut, fee, tickSpacing, no hooks).
     ///         tickSpacing 0 disallows it.
-    function setSwapPool(address tokenOut, uint24 fee, int24 tickSpacing) external onlyOwner {
+    function setSwapPool(address tokenOut, uint24 fee, int24 tickSpacing, uint256 minOutPerInWad) external onlyOwner {
         if (tokenOut == address(token) || tokenOut == address(0) || tickSpacing < 0) revert InvalidRequest();
-        swapPools[tokenOut] = SwapPool(fee, tickSpacing);
-        emit SwapPoolSet(tokenOut, fee, tickSpacing);
+        swapPools[tokenOut] = SwapPool(fee, tickSpacing, minOutPerInWad);
+        emit SwapPoolSet(tokenOut, fee, tickSpacing, minOutPerInWad);
     }
 
     /// @notice Withdraw any token other than the budget token (e.g. swap output).
@@ -372,6 +389,7 @@ contract Allowance is ReentrancyGuard {
 
     /// @notice Withdraw funds not held by Pending spends.
     function withdraw(address to, uint256 amount) external onlyOwner nonReentrant {
+        _sweepExpired();
         uint256 avail = _free();
         if (amount > avail) revert InsufficientFree(amount, avail);
         token.safeTransfer(to, amount);
@@ -405,8 +423,9 @@ contract Allowance is ReentrancyGuard {
         return used >= policy.dailyCap ? 0 : policy.dailyCap - used;
     }
 
+    /// @notice Budget-token funds not held by live Pending requests (expired ones count as released).
     function free() external view returns (uint256) {
-        return _free();
+        return _freeAfterExpiry();
     }
 
     // ---------------------------------------------------------------- internal
@@ -469,6 +488,9 @@ contract Allowance is ReentrancyGuard {
         address s = swapper;
         if (s == address(0)) revert NoSwapper();
         SwapPool memory p = swapPools[tokenOut];
+        // The Owner's price floor applies whatever the Agent asked for.
+        uint256 floor = amountIn * p.minOutPerInWad / 1e18;
+        if (floor > minAmountOut) minAmountOut = floor;
         bool zeroForOne = address(token) < tokenOut;
         PoolKey memory key = PoolKey({
             currency0: zeroForOne ? address(token) : tokenOut,
@@ -510,6 +532,25 @@ contract Allowance is ReentrancyGuard {
         _open.remove(requestId);
         r.status = status;
         emit SpendClosed(requestId, status);
+    }
+
+    /// Releases expired Pending requests (at most MAX_OPEN, newest first).
+    function _sweepExpired() internal {
+        for (uint256 i = _open.length(); i > 0; --i) {
+            bytes32 id = _open.at(i - 1);
+            _applyExpiry(id, _requests[id]);
+        }
+    }
+
+    /// What _free() will be once expired requests are swept (for views).
+    function _freeAfterExpiry() internal view returns (uint256) {
+        uint256 h = held;
+        for (uint256 i; i < _open.length(); ++i) {
+            Request storage r = _requests[_open.at(i)];
+            if (block.timestamp >= r.requestedAt + PENDING_TTL) h -= r.amount;
+        }
+        uint256 bal = token.balanceOf(address(this));
+        return bal > h ? bal - h : 0;
     }
 
     function _free() internal view returns (uint256) {

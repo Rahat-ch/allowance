@@ -20,7 +20,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { nonceManager, privateKeyToAccount } from "viem/accounts";
 import { normalize } from "viem/ens";
 import { sepolia, foundry } from "viem/chains";
 import { allowanceAbi, mockUSDCAbi } from "./abi.ts";
@@ -120,7 +120,8 @@ export type SpendResult =
 export function createAllowanceClient(cfg: AllowanceConfig) {
   const chain = cfg.chain === "anvil" ? foundry : sepolia;
   const rpcUrl = cfg.rpcUrl ?? (cfg.chain === "anvil" ? "http://127.0.0.1:8545" : "https://ethereum-sepolia-rpc.publicnode.com");
-  const account = privateKeyToAccount(cfg.agentKey);
+  // nonceManager: parallel tool calls (e.g. from a remote agent) must not reuse a nonce.
+  const account = privateKeyToAccount(cfg.agentKey, { nonceManager });
   const pub = createPublicClient({ chain, transport: http(rpcUrl) });
   const wallet = createWalletClient({ chain, transport: http(rpcUrl), account });
   const ens =
@@ -236,9 +237,27 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
     return { result: "blocked", request_id, reason: name, detail: d, message };
   }
 
-  async function existing(rid: Hex, request_id: string): Promise<SpendResult | undefined> {
+  interface Expect {
+    kind: 0 | 1;
+    target: Address;
+    amount: bigint;
+    memo: string;
+  }
+
+  async function existing(rid: Hex, request_id: string, x: Expect): Promise<SpendResult | undefined> {
     const r = await pub.readContract({ ...contract, functionName: "getRequest", args: [rid] });
     if (r.status === 0) return undefined;
+    const same =
+      r.kind === x.kind && r.payee.toLowerCase() === x.target.toLowerCase() && r.amount === x.amount && r.memoHash === keccak256(stringToHex(x.memo));
+    if (!same) {
+      return {
+        result: "blocked",
+        request_id,
+        reason: "IdempotencyConflict",
+        detail: {},
+        message: "This request_id was already used for a different request. Use a new request_id for a new purchase.",
+      };
+    }
     return {
       result: "already_submitted",
       request_id,
@@ -251,9 +270,10 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
     request_id: string,
     functionName: "spend" | "swap",
     args: readonly unknown[],
+    expect: Expect,
   ): Promise<SpendResult> {
     const rid = toRequestId(request_id);
-    const prior = await existing(rid, request_id);
+    const prior = await existing(rid, request_id, expect);
     if (prior) return prior;
     let status: number;
     let request;
@@ -345,7 +365,12 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
         return { result: "blocked", request_id, reason: "UnresolvedName", detail: { payee: p.payee }, message: (e as Error).message };
       }
       const amount = parseUnits(p.amount, t.decimals);
-      const r = await send(request_id, "spend", [payee.address, amount, p.memo ?? ""]);
+      const r = await send(request_id, "spend", [payee.address, amount, p.memo ?? ""], {
+        kind: 0,
+        target: payee.address,
+        amount,
+        memo: p.memo ?? "",
+      });
       if (r.result === "paid") Object.assign(r, { amount: `${p.amount} ${t.symbol}`, to: payee.name ?? payee.address });
       return r;
     },
@@ -355,7 +380,7 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
       const t = await token();
       const tokenOut = (await resolve(p.token_out)).address;
       const [fee, tickSpacing] = await pub.readContract({ ...contract, functionName: "swapPools", args: [tokenOut] });
-      if (tickSpacing === 0) throw new Error(`swapping into ${tokenOut} is not allowed by the owner`);
+      if (tickSpacing === 0) throw Object.assign(new Error(`swapping into ${tokenOut} is not allowed by the owner`), { notAllowed: true });
       const amountIn = parseUnits(p.amount_in, t.decimals);
       const zeroForOne = t.address.toLowerCase() < tokenOut.toLowerCase();
       const [c0, c1] = zeroForOne ? [t.address, tokenOut] : [tokenOut, t.address];
@@ -379,11 +404,24 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
       try {
         q = await this.quoteSwap(p);
       } catch (e) {
-        return { result: "blocked", request_id, reason: "UnknownSwapPool", detail: { token_out: p.token_out }, message: (e as Error).message };
+        const notAllowed = (e as { notAllowed?: boolean }).notAllowed;
+        return {
+          result: "blocked",
+          request_id,
+          reason: notAllowed ? "UnknownSwapPool" : "QuoteFailed",
+          detail: { token_out: p.token_out },
+          message: notAllowed ? (e as Error).message : `Could not get a Uniswap quote: ${(e as Error).message.split("\n")[0]}`,
+        };
       }
-      const slip = BigInt(p.max_slippage_bps ?? 100);
+      // Agent-side slippage is clamped to 1-10%; the owner's onchain price floor applies regardless.
+      const slip = BigInt(Math.min(Math.max(Math.trunc(p.max_slippage_bps ?? 100), 1), 1000));
       const minOut = (q.amountOut * (10_000n - slip)) / 10_000n;
-      const r = await send(request_id, "swap", [q.tokenOut, q.amountIn, minOut, p.memo ?? ""]);
+      const r = await send(request_id, "swap", [q.tokenOut, q.amountIn, minOut, p.memo ?? ""], {
+        kind: 1,
+        target: q.tokenOut,
+        amount: q.amountIn,
+        memo: p.memo ?? "",
+      });
       if (r.result === "paid") {
         const t = await token();
         Object.assign(r, { amount: `${p.amount_in} ${t.symbol}`, to: q.outSymbol, amount_out: `~${q.display}` });
@@ -410,12 +448,22 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
     /** Request IDs still waiting for the owner. */
     async listPending() {
       const ids = await pub.readContract({ ...contract, functionName: "openRequests" });
-      return Promise.all(
+      const all = await Promise.all(
         ids.map(async (id) => {
           const r = await pub.readContract({ ...contract, functionName: "getRequest", args: [id] });
-          return { request_id_hex: id, kind: KIND[r.kind], target: r.payee, amount: await fmt(r.amount), expires_at: iso(r.requestedAt + 86400n) };
+          const label = Buffer.from(id.slice(2), "hex").toString("utf8").replace(/\0+$/, "");
+          return {
+            status: STATUS[r.status],
+            request_id: /^[\x20-\x7e]+$/.test(label) ? label : id,
+            kind: KIND[r.kind],
+            target: r.payee,
+            amount: await fmt(r.amount),
+            expires_at: iso(r.requestedAt + 86400n),
+          };
         }),
       );
+      // getRequest reports expired-but-unswept requests as expired; only show ones still waiting.
+      return all.filter((r) => r.status === "pending").map(({ status: _s, ...r }) => r);
     },
   };
 }

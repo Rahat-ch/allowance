@@ -217,6 +217,72 @@ contract AllowanceTest is Test {
         a.spend("r1", shop, 1e6, "");
     }
 
+    function test_expiredPendingReleasedByNextSpend() public {
+        vm.prank(owner);
+        a.setPolicy(Allowance.Policy({dailyCap: 100e6, autoLimit: 5e6, hardCeiling: 50e6, velocityLimit: 10}));
+        _spend("big", shop, 48e6); // holds 48 of 50
+        assertEq(a.free(), 2e6);
+        vm.warp(block.timestamp + 24 hours);
+        assertEq(a.free(), 50e6, "view counts expired as released");
+        assertEq(uint8(_spend("small", shop, 5e6)), uint8(Allowance.Status.Paid));
+        assertEq(a.held(), 0);
+        assertEq(a.openRequests().length, 0);
+        assertEq(uint8(a.getRequest("big").status), uint8(Allowance.Status.Expired));
+    }
+
+    function test_withdrawSweepsExpired() public {
+        _spend("big", shop, 10e6);
+        vm.warp(block.timestamp + 24 hours);
+        vm.prank(owner);
+        a.withdraw(owner, 50e6);
+        assertEq(usdc.balanceOf(address(a)), 0);
+    }
+
+    function test_maxOpenPending() public {
+        vm.startPrank(owner);
+        a.setPolicy(Allowance.Policy({dailyCap: 1000e6, autoLimit: 1e6, hardCeiling: 10e6, velocityLimit: 100}));
+        usdc.mint(owner, 0);
+        vm.stopPrank();
+        for (uint256 i; i < 16; ++i) _spend(bytes32(i + 1), shop, 2e6);
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(Allowance.TooManyPending.selector, 16));
+        a.spend("one-too-many", shop, 2e6, "");
+        vm.prank(owner);
+        a.revoke(); // bounded
+    }
+
+    function test_previewRevertsWhenFundsHeld() public {
+        vm.prank(owner);
+        a.setPolicy(Allowance.Policy({dailyCap: 100e6, autoLimit: 5e6, hardCeiling: 50e6, velocityLimit: 10}));
+        _spend("big", shop, 48e6);
+        vm.expectRevert(abi.encodeWithSelector(Allowance.InsufficientFree.selector, 5e6, 2e6));
+        a.preview(shop, 5e6);
+    }
+
+    /// Fuzz: held always equals the sum of open amounts and never exceeds the balance.
+    function testFuzz_heldMatchesOpen(uint96[10] memory amounts, uint8[10] memory actions) public {
+        vm.prank(owner);
+        a.setPolicy(Allowance.Policy({dailyCap: 1000e6, autoLimit: 2e6, hardCeiling: 15e6, velocityLimit: 100}));
+        for (uint256 i; i < amounts.length; ++i) {
+            uint8 act = actions[i] % 4;
+            if (act == 0 || act == 1) {
+                vm.prank(agent);
+                try a.spend(bytes32(i + 1), shop, bound(amounts[i], 1, 15e6), "") {} catch {}
+            } else if (act == 2 && a.openRequests().length > 0) {
+                bytes32 id = a.openRequests()[0];
+                vm.prank(owner);
+                try a.approve(id) {} catch {}
+            } else {
+                vm.warp(block.timestamp + 6 hours);
+            }
+            bytes32[] memory open = a.openRequests();
+            uint256 sum;
+            for (uint256 j; j < open.length; ++j) sum += a.getRequest(open[j]).amount;
+            assertEq(a.held(), sum, "held == sum(open)");
+            assertLe(a.held(), usdc.balanceOf(address(a)), "held <= balance");
+        }
+    }
+
     function test_invalidPolicyRejected() public {
         vm.prank(owner);
         vm.expectRevert(Allowance.InvalidPolicy.selector);

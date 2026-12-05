@@ -1,0 +1,18 @@
+{
+  "name": "allowance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "abi": "tsx scripts/gen-abi.ts",
+    "test": "pnpm -r test && cd contracts && forge test",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "packageManager": "pnpm@10.28.2",
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "viem": "^2.58.10"
+  }
+}

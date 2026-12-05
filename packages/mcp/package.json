@@ -1,0 +1,19 @@
+{
+  "name": "@allowance/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "allowance-mcp": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "start:http": "tsx src/index.ts --http"
+  },
+  "dependencies": {
+    "@allowance/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "viem": "^2.58.10",
+    "zod": "^4.6.7"
+  }
+}

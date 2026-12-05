@@ -24,6 +24,15 @@ importers:
         specifier: ^2.58.10
         version: 2.58.10(typescript@7.0.2)(zod@4.6.7)
 
+  packages/cli:
+    dependencies:
+      '@allowance/core':
+        specifier: workspace:*
+        version: link:../core
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/core:
     dependencies:
       viem:

@@ -1,0 +1,16 @@
+{
+  "name": "@allowance/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "allowance": "./bin/allowance"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@allowance/core": "workspace:*",
+    "tsx": "^4.23.15"
+  }
+}

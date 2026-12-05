@@ -1,5 +1,6 @@
 // Owner-side setup on Sepolia: create an Allowance for the agent, fund it, allow the Uniswap pool, give the agent gas.
-// Usage: tsx scripts/setup.ts   (reads ~/.allowance/owner.key and ~/.allowance/agent.key; writes ~/.allowance/allowance.json)
+// Usage: [AGENT=name] tsx scripts/setup.ts   (reads ~/.allowance/owner.key and ~/.allowance/<name>.key, default "agent";
+//        writes ~/.allowance/<name>.allowance.json)
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createPublicClient, createWalletClient, http, parseEther, parseUnits, parseEventLogs, type Hex, type Address } from "viem";
@@ -11,7 +12,8 @@ import d from "../deployments/sepolia.json" with { type: "json" };
 const dir = `${homedir()}/.allowance`;
 const key = (n: string) => readFileSync(`${dir}/${n}.key`, "utf8").trim() as Hex;
 const owner = privateKeyToAccount(key("owner"));
-const agent = privateKeyToAccount(key("agent"));
+const agentName = process.env.AGENT ?? "agent";
+const agent = privateKeyToAccount(key(agentName));
 const rpc = process.env.ALLOWANCE_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
 const pub = createPublicClient({ chain: sepolia, transport: http(rpc) });
 const w = createWalletClient({ chain: sepolia, transport: http(rpc), account: owner });
@@ -58,5 +60,5 @@ const gas = await pub.getBalance({ address: agent.address });
 if (gas < parseEther("0.002")) await tx(w.sendTransaction({ to: agent.address, value: parseEther("0.005") }), "agent gas");
 
 const out = { chainId: sepolia.id, allowance, owner: owner.address, agent: agent.address, payees, coffeeShop: shop, token: d.mockUSDC, mockWETH: d.mockWETH };
-writeFileSync(`${dir}/allowance.json`, JSON.stringify(out, null, 2));
+writeFileSync(`${dir}/${agentName === "agent" ? "" : agentName + "."}allowance.json`, JSON.stringify(out, null, 2));
 console.log(JSON.stringify(out, null, 2));

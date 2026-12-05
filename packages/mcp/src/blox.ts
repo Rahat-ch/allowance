@@ -41,7 +41,7 @@ import {
   RUNTIME_RBAC_FUNCTION_SELECTORS as RB,
   RUNTIME_RBAC_OPERATION_TYPES as ROT,
 } from "@bloxchain/sdk";
-import { allowanceAbi } from "@allowance/core";
+import { allowanceAbi, allowanceFactoryAbi, deployments } from "@allowance/core";
 
 /** Allowance owner functions a governed account may call (owner signs, broadcaster submits). */
 export const GOVERNED = ["approve(bytes32)", "reject(bytes32)", "pause()", "unpause()"] as const;
@@ -96,6 +96,31 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
     return { owner, unsigned, typedData };
   }
 
+  /**
+   * The relay pays gas, so it only serves Allowances created by our factory, and only for the account that owns
+   * (or is about to own) them. Anything else is refused before a transaction is built.
+   */
+  async function assertServed(account: Address, allowance: Address, phase: "setup" | "call") {
+    const read = <T>(fn: string) => pub.readContract({ address: allowance, abi: allowanceAbi, functionName: fn as any }) as Promise<T>;
+    let agent: Address, current: Address;
+    try {
+      [agent, current] = await Promise.all([read<Address>("agent"), read<Address>("owner")]);
+    } catch {
+      throw new Error("not an Allowance");
+    }
+    const registered = await pub.readContract({
+      address: deployments.allowanceFactory as Address,
+      abi: allowanceFactoryAbi,
+      functionName: "allowanceOfAgent",
+      args: [agent],
+    });
+    if (getAddress(registered) !== getAddress(allowance)) throw new Error("this relay only serves Allowances created by the Allowance factory");
+    const ok = phase === "call"
+      ? getAddress(current) === getAddress(account)
+      : getAddress(current) === getAddress(account) || getAddress(current) === getAddress(await ownerOf(account));
+    if (!ok) throw new Error(phase === "call" ? "this account doesn't own that Allowance" : "the Allowance's owner must be this account's owner");
+  }
+
   function remember(p: Omit<Pending, "expires">) {
     const id = randomUUID();
     pending.set(id, { ...p, expires: Date.now() + 15 * 60_000 });
@@ -122,6 +147,7 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
 
     /** Step 1 of setup: register Allowance's owner functions and whitelist the Allowance as their only target. */
     async prepareGuard(account: Address, allowance: Address) {
+      await assertServed(account, allowance, "setup");
       const actions = [
         ...GOVERNED.map((f) => ({ actionType: GuardConfigActionType.REGISTER_FUNCTION, data: encodeRegisterFunction(pub, GCD, f, opName(f), META) })),
         ...GOVERNED.map((f) => ({ actionType: GuardConfigActionType.ADD_TARGET_TO_WHITELIST, data: encodeAddTargetToWhitelist(pub, GCD, sel(f), allowance) })),
@@ -132,7 +158,8 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
     },
 
     /** Step 2 of setup: the owner may sign, this server may broadcast, for each governed function. */
-    async prepareRole(account: Address) {
+    async prepareRole(account: Address, allowance: Address) {
+      await assertServed(account, allowance, "setup");
       const actions = GOVERNED.flatMap((f) => [
         { actionType: RoleConfigActionType.ADD_FUNCTION_TO_ROLE, data: encodeAddFunctionToRole(pub, RBD, EngineBlox.OWNER_ROLE, { functionSelector: sel(f), grantedActionsBitmap: 1 << TxAction.SIGN_META_REQUEST_AND_APPROVE }) },
         { actionType: RoleConfigActionType.ADD_FUNCTION_TO_ROLE, data: encodeAddFunctionToRole(pub, RBD, EngineBlox.BROADCASTER_ROLE, { functionSelector: sel(f), grantedActionsBitmap: 1 << TxAction.EXECUTE_META_REQUEST_AND_APPROVE }) },
@@ -144,6 +171,7 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
 
     /** A call on the Allowance through the account: approve/reject/pause/unpause, or a forbidden one for the demo. */
     async prepareCall(account: Address, allowance: Address, fn: string, requestId?: string) {
+      await assertServed(account, allowance, "call");
       const sig = [...GOVERNED, ...FORBIDDEN].find((s) => s.startsWith(`${fn}(`));
       if (!sig) throw new Error(`unknown function ${fn}`);
       const forbidden = (FORBIDDEN as readonly string[]).includes(sig);

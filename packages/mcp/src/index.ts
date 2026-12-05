@@ -109,8 +109,9 @@ if (!argv.includes("--http")) {
           if (path === "/api/blox/submit") return sendJson(res, 200, await blox.submit(String(b.id), b.signature));
           if (!ADDR.test(b.account ?? "")) return sendJson(res, 400, { error: "account required" });
           if (!(await blox.isAccount(b.account))) return sendJson(res, 400, { error: "not a Bloxchain account" });
+          if (limited(`blox-acct:${String(b.account).toLowerCase()}`, 30)) return sendJson(res, 429, { error: "too many requests for this account" });
           if (b.kind === "guard" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareGuard(b.account, b.allowance));
-          if (b.kind === "role") return sendJson(res, 200, await blox.prepareRole(b.account));
+          if (b.kind === "role" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareRole(b.account, b.allowance));
           if (b.kind === "call" && ADDR.test(b.allowance ?? "")) return sendJson(res, 200, await blox.prepareCall(b.account, b.allowance, String(b.fn), b.request_id));
           return sendJson(res, 400, { error: "kind must be guard, role or call" });
         } catch (e) {

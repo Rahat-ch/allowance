@@ -287,7 +287,7 @@ async function upgrade() {
     let s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'guard', account, allowance: A.address }));
     if (s.status !== 'completed') throw new Error('Guard setup failed ' + tx(s.tx));
     say('3/4 · Let you sign and our relayer broadcast: sign in your wallet…');
-    s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account }));
+    s = await signAndSubmit(await api('/api/blox/prepare', { kind: 'role', account, allowance: A.address }));
     if (s.status !== 'completed') throw new Error('Role setup failed ' + tx(s.tx));
     say('4/4 · Hand this Allowance to the account: confirm in your wallet…');
     const h4 = await w.writeContract({ ...A, functionName: 'transferOwnership', args: [account] });

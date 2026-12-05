@@ -34,7 +34,7 @@ const account = getAddress(`0x${ev.topics[2]!.slice(26)}`);
 console.log("1 mint", r1.status, account);
 for (;;) { if ((await api(`/api/blox/account/${account}`)).isAccount) break; await new Promise((r) => setTimeout(r, 2000)); }
 console.log("2 guard", await signSubmit(await api("/api/blox/prepare", { kind: "guard", account, allowance })));
-console.log("3 role", await signSubmit(await api("/api/blox/prepare", { kind: "role", account })));
+console.log("3 role", await signSubmit(await api("/api/blox/prepare", { kind: "role", account, allowance })));
 const h4 = await w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "transferOwnership", args: [account] });
 console.log("4 transfer", (await pub.waitForTransactionReceipt({ hash: h4 })).status);
 await new Promise((r) => setTimeout(r, 4000));

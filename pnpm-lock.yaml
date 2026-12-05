@@ -8,6 +8,12 @@ importers:
 
   .:
     devDependencies:
+      '@bloxchain/contracts':
+        specifier: 2.0.0
+        version: 2.0.0
+      '@bloxchain/sdk':
+        specifier: 2.0.2
+        version: 2.0.2(@bloxchain/contracts@2.0.0)(viem@2.58.10(typescript@7.0.2)(zod@4.6.7))
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -61,6 +67,20 @@ packages:
 
   '@adraffy/ens-normalize@1.11.1':
     resolution: {integrity: sha512-nhCBV3quEgesuf7c7KYfperqSS14T8bYuvJ8PcLJp6znkZpFc0AuW4qBtr8eKVyPPe/8RSr7sglCWPU5eaxwKQ==}
+
+  '@bloxchain/contracts@2.0.0':
+    resolution: {integrity: sha512-aI80Y5EgC7Jd9VZl24eoAIie9TFXOCu91/2vvAxYp083CBpjbKh27Gka2eSMxfG2e3eTdC5InJu5/xY1OsY3+w==}
+    engines: {node: '>=18.20.5'}
+
+  '@bloxchain/sdk@2.0.2':
+    resolution: {integrity: sha512-A/5vAx+YLsPHKGrt2ojGiMYmuAp2i2w+Sll4xNudMc3kQGGxpeokK8wwkQ7LljAXivPENADliJIM4K6KzLQ2bA==}
+    engines: {node: '>=18.20.5'}
+    peerDependencies:
+      '@bloxchain/contracts': ^2.0.0
+      viem: ^2.49.4
+    peerDependenciesMeta:
+      '@bloxchain/contracts':
+        optional: true
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -245,6 +265,14 @@ packages:
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
+
+  '@openzeppelin/contracts-upgradeable@5.6.1':
+    resolution: {integrity: sha512-n4a/vfRs114lXyUdYg7pyY8LvFKWvCDF5lEcRRAVxap8g6ZEdLqm+9tmt2zTtRHcNMxTYp9y5t6KBof4tHp7Og==}
+    peerDependencies:
+      '@openzeppelin/contracts': 5.6.1
+
+  '@openzeppelin/contracts@5.6.1':
+    resolution: {integrity: sha512-Ly6SlsVJ3mj+b18W3R8gNufB7dTICT105fJhodGAGgyC2oqnBAhqSiNDJ8V8DLY05cCz81GLI0CU5vNYA1EC/w==}
 
   '@scure/base@1.2.6':
     resolution: {integrity: sha512-g/nm5FgUa//MCj1gV09zTJTaM6KBAHqLN907YVQqf7zC49+DcO4B1so4ZX07Ef10Twr6nuqYEH9GEggFXA4Fmg==}
@@ -809,6 +837,17 @@ snapshots:
 
   '@adraffy/ens-normalize@1.11.1': {}
 
+  '@bloxchain/contracts@2.0.0':
+    dependencies:
+      '@openzeppelin/contracts': 5.6.1
+      '@openzeppelin/contracts-upgradeable': 5.6.1(@openzeppelin/contracts@5.6.1)
+
+  '@bloxchain/sdk@2.0.2(@bloxchain/contracts@2.0.0)(viem@2.58.10(typescript@7.0.2)(zod@4.6.7))':
+    dependencies:
+      viem: 2.58.10(typescript@7.0.2)(zod@4.6.7)
+    optionalDependencies:
+      '@bloxchain/contracts': 2.0.0
+
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
 
@@ -920,6 +959,12 @@ snapshots:
       '@noble/hashes': 1.8.0
 
   '@noble/hashes@1.8.0': {}
+
+  '@openzeppelin/contracts-upgradeable@5.6.1(@openzeppelin/contracts@5.6.1)':
+    dependencies:
+      '@openzeppelin/contracts': 5.6.1
+
+  '@openzeppelin/contracts@5.6.1': {}
 
   '@scure/base@1.2.6': {}
 

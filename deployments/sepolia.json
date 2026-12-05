@@ -13,5 +13,12 @@
       "minOutPerInWad": "250000000000000000000000000"
     },
     "quoter": "0x61B3f2011A92d183C7dbaDBdA940a7555Ccf9227"
+  },
+  "bloxchain": {
+    "sdk": "@bloxchain/sdk@2.0.2",
+    "contracts": "@bloxchain/contracts@2.0.0",
+    "basicFactory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
+    "demoAccount": "0x95Fe874FD1d113cD4D9756841Db28D80A0fEf7Bd",
+    "demoAllowance": "0xD5fE42EeC3fdBd1F0a62E12F115b1E56359bcD0C"
   }
 }

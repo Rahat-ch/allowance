@@ -66,3 +66,31 @@ Each Allowance agent acts through a Bloxchain `BasicAccount` whose custom role l
 
 - A worked example of "a custom role may sign exactly these functions on this one contract, and a relayer submits": it's the natural shape for AI agents, and it took us the longest.
 - A `prepare / sign in browser / submit` helper for wallet-signed, server-broadcast flows.
+
+---
+
+# ENS Developer Feedback
+
+Every Allowance agent gets a name under `agentallowance.eth` on Sepolia (ENSv2). The relay owns the parent name and a `PermissionedResolver` that serves every `<label>.agentallowance.eth` through ENSIP-10 wildcard resolution, so no subname token is minted per agent. The name's address is the agent's Allowance contract, so paying the name funds its budget. See `packages/mcp/src/ens.ts`.
+
+## What worked well
+
+- ENSv2 on Sepolia let us give every agent a real name, served by a resolver we own.
+- Wildcard subnames with records only made a name cheap to issue from a relay: one multicall per agent.
+- The ENSIP-26 agent records (`agent-context`, `agent-endpoint[...]`) and the ENSIP-31 `payment-preference` record (ERC-7930 token address) fit agents naturally.
+- Reading through the Universal Resolver with viem (`getEnsAddress`, `getEnsText`) just worked, so the public profile page resolves everything live.
+
+## Friction
+
+1. **Stale default branch.** The default branch of contracts-v2 is out of date: old Sepolia addresses and a `PermissionedResolver` with a different ABI (`setText(bytes32, ...)`). We had to find tag v1.0.1 to get the right ones.
+2. **Resolver setters take DNS-wire-encoded names**, not a namehash. Easy to get wrong, and the failure isn't obvious.
+3. **Registering a name:** `register` takes no ETH `value`. You pay in the registrar's token, and you have to wait at least 60 s between commit and register.
+4. **`deployProxy` must be sent from the same address passed to `predictProxyAddress`**, or the predicted resolver address is wrong.
+5. **Footguns worth a docs warning:**
+   - Records written to the root name `0x00` on a resolver become the default for every unknown subname.
+   - Any root role holder on the resolver can edit every subname's records.
+
+## Suggestions
+
+- One up-to-date Sepolia deployments table for ENSv2.
+- An end-to-end example of issuing subnames from your own app with a wildcard resolver.

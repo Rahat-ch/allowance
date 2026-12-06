@@ -9,7 +9,9 @@ const DEMO_PAYEE = "0xC5c3c0A59BaA85B93469ddB764b1686667E7e2F3";
 const page = (title: string, body: string, script = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON_HREF}">
-<link rel="alternate" type="text/markdown" href="/agent.md"><style>${BRAND_CSS}</style></head><body><main>${body}
+<link rel="alternate" type="text/markdown" href="/agent.md"><style>${BRAND_CSS}</style>
+<script>if (localStorage.getItem('theme') === 'dark') document.documentElement.classList.add('dark');</script></head><body>
+<button class="theme" id="theme" aria-label="Switch light or dark mode" title="Light / dark" onclick="const d=document.documentElement.classList.toggle('dark');localStorage.setItem('theme',d?'dark':'light')"><span class="sun">☀</span><span class="moon">☾</span></button><main>${body}
 <footer>Allowance · Ethereum Sepolia testnet · <a href="https://github.com/Rahat-ch/allowance">source</a> · <a href="/agent.md">agent.md</a></footer></main>
 ${script ? `<script type="module">${script}</script>` : ""}</body></html>`;
 
@@ -147,6 +149,14 @@ async function wallet() {
   catch (e) { throw new Error('Switch your wallet to Sepolia and try again.'); }
   return createWalletClient({ chain: sepolia, transport: custom(window.ethereum), account: getAddress(account) });
 }
+/** A wallet prompt is coming: say what it is, what it does, and what it costs. */
+function toast(kicker, title, body, cost) {
+  let t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  if (!title) { t.style.display = 'none'; return; }
+  t.innerHTML = '<div class="t1">' + kicker + '</div><h3>' + title + '</h3><p>' + body + '</p>' + (cost ? '<div class="cost">' + cost + '</div>' : '');
+  t.style.display = 'block';
+}
 const tx = h => '<a target="_blank" href="https://sepolia.etherscan.io/tx/' + h + '">view tx</a>';
 const api = async (path, body) => { const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
 /** Owner signs a Bloxchain meta-transaction in the wallet (EIP-712); the server, the account's relay, broadcasts it. */
@@ -159,7 +169,7 @@ async function signAndSubmit(prep) {
 /** Mint the agent's Bloxchain BasicAccount: owned (and recoverable) by the wallet, our relay as broadcaster. */
 async function mintBlox(w, step) {
   const info = await api('/api/blox/info');
-  step('Create your agent\\'s Bloxchain account: confirm in your wallet…');
+  step('mint');
   const mintAbi = [{ type:'function', name:'cloneBlox', stateMutability:'nonpayable', inputs:[{type:'address'},{type:'address'},{type:'address'},{type:'uint256'}], outputs:[{type:'address'}] }];
   const h = await w.writeContract({ address: info.factory, abi: mintAbi, functionName: 'cloneBlox', args: [w.account.address, info.broadcaster, w.account.address, BigInt(info.timelockSec)], gas: BigInt(info.mintGas) });
   const r = await pub.waitForTransactionReceipt({ hash: h });
@@ -174,7 +184,7 @@ async function configureBlox(account, allowance, key, step) {
   for (let i = 0; i < 20; i++) {
     const p = await api('/api/blox/prepare', { account, allowance, key });
     if (p.done) return;
-    step((p.step === 'guard' ? 'Allow the account to call spend and swap on this Allowance, and nothing else' : 'Let your agent\\'s key sign those two (and our relay send them)') + ' · ' + p.steps_left + ' signature' + (p.steps_left > 1 ? 's' : '') + ' left. Sign in your wallet (free)…');
+    step(p.step);
     const s = await signAndSubmit(p);
     if (s.status !== 'completed') throw new Error('Setup step failed ' + tx(s.tx) + '. Press the button again to resume.');
   }
@@ -196,10 +206,17 @@ export function claimPage(agent: string) {
 <div><label>Agent access lasts (days)</label><input id="days" value="7"></div>
 <div><label>Test USDC to put in</label><input id="fund" value="200"></div>
 </div>
-<p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" style="width:100%;background:#0c110f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:13px ui-monospace,monospace">${DEMO_PAYEE}</textarea></p>
+<p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" >${DEMO_PAYEE}</textarea></p>
 <p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
-<div class="box" style="margin:14px 0"><b>Guarded by Bloxchain</b><br><span class="muted">Your agent gets its own Bloxchain smart account, owned by you. Its key can sign exactly two kinds of transaction there: <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs (moving tokens, calling another contract, withdrawing) is refused onchain before anything runs. Our relay pays the agent's gas, so its key holds nothing. Setup: two transactions, then two free signatures.</span></div>
-<div class="row"><button id="go">Connect wallet &amp; confirm</button><span id="status" class="muted"></span></div>
+<div class="box" style="margin:14px 0"><b>Guarded by Bloxchain</b><br><span class="muted">Your agent gets its own Bloxchain smart account, owned by you. Its key can sign exactly two kinds of transaction there: <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs (moving tokens, calling another contract, withdrawing) is refused onchain before anything runs. Our relay pays the agent's gas, so its key holds nothing. Setup: two transactions, then two free signatures (listed below).</span></div>
+<p style="margin:16px 0 0"><b>What your wallet will ask for</b> <span class="muted">· 4 prompts, in this order</span></p>
+<ol class="steps" id="steps">
+<li data-s="mint"><b>1</b><div><strong>Transaction: create your agent's Bloxchain account</strong><br><span>A smart account you own. Your agent will act only through it. Small Sepolia gas.</span></div></li>
+<li data-s="create"><b>2</b><div><strong>Transaction: create the Allowance</strong><br><span>The budget contract with the limits above, funded with the test USDC. Only that account can spend from it. Small Sepolia gas.</span></div></li>
+<li data-s="guard"><b>3</b><div><strong>Signature: lock the account to this Allowance</strong><br><span>Registers <code>spend</code> and <code>swap</code> as the only functions the account may call, and only on this Allowance. Free.</span></div></li>
+<li data-s="role"><b>4</b><div><strong>Signature: give your agent's key exactly those two</strong><br><span>Lets the agent's key sign spend and swap, and our relay pay the gas. Nothing else. Free.</span></div></li>
+</ol>
+<div class="row"><button id="go">Connect wallet &amp; start</button><span id="status" class="muted"></span></div>
 </div>`,
     shared +
       `
@@ -207,13 +224,24 @@ const key = getAddress('${agent}');
 const st = await api('/api/agent/' + key).catch(() => ({}));
 if (st.allowance && st.ready) { say('This agent is already set up. <a href="/owner/' + st.allowance + '">Open the owner dashboard</a>.', 'ok'); $('go').disabled = true; }
 const store = 'claim:' + key;
+const CLAIM = {
+  mint: ['Create your agent\\'s Bloxchain account', 'Your wallet shows a transaction to the Bloxchain factory (<code>cloneBlox</code>). It creates a smart account owned by you, with our relay allowed to submit transactions for it. You can recover it with your wallet.', 'Transaction · small Sepolia gas'],
+  create: ['Create the Allowance', 'Your wallet shows a transaction to the Allowance factory (<code>createFor</code>). It deploys your agent\\'s budget contract with the limits you set, funds it with test USDC, and names the account from step 1 as the only spender. You stay the owner.', 'Transaction · small Sepolia gas'],
+  guard: ['Lock the account to this Allowance', 'Your wallet shows a typed-data signature for your Bloxchain account. It registers <code>spend</code> and <code>swap</code> as the only functions the account may call, and whitelists this Allowance as their only target. Our relay submits it.', 'Signature · free, no gas'],
+  role: ['Give your agent\\'s key exactly those two', 'Your wallet shows a second typed-data signature. It creates the ALLOWANCE_AGENT role, puts your agent\\'s key in it, and lets that key sign only spend and swap (and our relay pay the gas). Anything else the key signs is refused onchain.', 'Signature · free, no gas'],
+};
 $('go').onclick = async () => {
   try {
     $('go').disabled = true;
     const w = await wallet();
     const me = w.account.address;
     const u = v => parseUnits(String(v), 6);
-    const step = m => say(m);
+    const step = k => {
+      const order = ['mint', 'create', 'guard', 'role'], i = order.indexOf(k);
+      document.querySelectorAll('#steps li').forEach(li => { const j = order.indexOf(li.dataset.s); li.className = j < i ? 'done' : j === i ? 'active' : ''; });
+      toast('Step ' + (i + 1) + ' of 4 · check your wallet', CLAIM[k][0], CLAIM[k][1], CLAIM[k][2]);
+      say('Step ' + (i + 1) + ' of 4: ' + CLAIM[k][0] + '. Confirm in your wallet…');
+    };
     // Resume a claim that stopped half way (same wallet), instead of minting a second account.
     let saved = JSON.parse(localStorage.getItem(store) || 'null');
     if (saved && saved.owner !== me) saved = null;
@@ -232,7 +260,7 @@ $('go').onclick = async () => {
         payees, swapper: D.uniswapV4Swapper,
         pools: [{ tokenOut: D.mockWETH, fee: D.uniswap.pool.fee, tickSpacing: D.uniswap.pool.tickSpacing, minOutPerInWad: BigInt(D.uniswap.pool.minOutPerInWad) }],
       };
-      step('Create the Allowance, with your agent\\'s account as the only spender: confirm in your wallet…');
+      step('create');
       hash = await w.writeContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'createFor', args: [setup, 0n, u($('fund').value)] });
       say('Creating your Allowance… ' + tx(hash));
       const r = await pub.waitForTransactionReceipt({ hash });
@@ -241,8 +269,10 @@ $('go').onclick = async () => {
     }
     await configureBlox(account, a, key, step);
     localStorage.removeItem(store);
+    toast();
+    document.querySelectorAll('#steps li').forEach(li => li.className = 'done');
     say('Done. Your agent acts through Bloxchain account ' + account.slice(0,10) + '…, which only lets it spend and swap. Tell your agent you\\'re set up. Your dashboard: <a href="/owner/' + a + '">approve requests, pause, withdraw</a>.' + (hash ? ' ' + tx(hash) : ''), 'ok');
-  } catch (e) { say(e.shortMessage || e.message, 'err'); $('go').disabled = false; }
+  } catch (e) { toast(); say(e.shortMessage || e.message, 'err'); $('go').disabled = false; }
 };`,
   );
 }
@@ -346,12 +376,15 @@ async function permit(target, fn, remove) {
     if (!account) throw new Error('This agent has no Bloxchain account.');
     for (let i = 0; i < 6; i++) {
       const p = await api('/api/blox/permit', { account, allowance: A.address, target: getAddress(target), fn, remove });
-      if (p.done) { say((remove ? 'Removed. ' : 'Allowed. The agent can now call ') + (remove ? '' : fn + ' on ' + target.slice(0,10) + '… with allowance_call_contract.'), 'ok'); return safeLoad(); }
+      if (p.done) { toast(); say((remove ? 'Removed. ' : 'Allowed. The agent can now call ') + (remove ? '' : fn + ' on ' + target.slice(0,10) + '… with allowance_call_contract.'), 'ok'); return safeLoad(); }
+      toast('Check your wallet · free signature', p.step === 'guard' ? (remove ? 'Remove this contract from the account' : 'Allow this call on the account') : (remove ? 'Take the permission off your agent\\'s key' : 'Let your agent\\'s key sign it'),
+        p.step === 'guard' ? (remove ? 'Takes ' + target.slice(0,10) + '… off the whitelist for <code>' + fn + '</code>. The account will refuse that call again.' : 'Registers <code>' + fn + '</code> on your agent\\'s Bloxchain account (if new) and whitelists ' + target.slice(0,10) + '… as a target for it. No other contract.') : (remove ? 'Removes the agent role\\'s permission to sign <code>' + fn + '</code>.' : 'Lets the agent\\'s key sign <code>' + fn + '</code> and our relay submit it. Nothing else changes.'),
+        'Signature · free, no gas · ' + p.steps_left + ' left');
       say((p.step === 'guard' ? (remove ? 'Remove the contract from the account\\'s list' : 'Register the function and allow this contract') : (remove ? 'Take the permission off the agent\\'s key' : 'Let the agent\\'s key sign it (and our relay send it)')) + ' · ' + p.steps_left + ' signature' + (p.steps_left > 1 ? 's' : '') + ' left. Sign in your wallet (free)…');
-      const s = await signAndSubmit(p);
+      const s = await signAndSubmit(p).finally(() => toast());
       if (s.status !== 'completed') throw new Error('That step failed ' + tx(s.tx) + '. Try again to resume.');
     }
-  } catch (e) { say(e.shortMessage || e.message, 'err'); }
+  } catch (e) { toast(); say(e.shortMessage || e.message, 'err'); }
 }
 
 $('e_save').onclick = () => {
@@ -383,8 +416,10 @@ $('c_add').onclick = () => {
 async function act(fn, args = []) {
   try {
     const w = await wallet();
+    const what = { approve: 'Approve this request: the Allowance pays it now.', reject: 'Reject this request: nothing is paid and the hold is released.', pause: 'Pause the agent: every spend and swap is blocked until you unpause.', unpause: 'Unpause the agent.', revoke: 'Revoke the agent for good: open requests are cancelled and it can never spend again.', withdraw: 'Withdraw USDC from the Allowance to the address you entered.', setPolicy: 'Save the new limits. They apply to the agent\\'s next request.', setAgent: 'Change how long the agent\\'s access lasts.', setPayee: (args[1] ? 'Add ' : 'Remove ') + String(args[0]).slice(0,10) + '… ' + (args[1] ? 'to' : 'from') + ' the payees the agent can pay.', setSwapPool: 'Update which token the agent can swap into, and its price floor.' }[fn] || fn;
+    toast('Check your wallet · transaction', fn, what, 'Transaction on your Allowance · small Sepolia gas');
     say('Confirm in your wallet…');
-    const hash = await w.writeContract({ ...A, functionName: fn, args });
+    const hash = await w.writeContract({ ...A, functionName: fn, args }).finally(() => toast());
     say(fn + ' sent… ' + tx(hash));
     const r = await pub.waitForTransactionReceipt({ hash });
     say(fn + (r.status === 'success' ? ' done. ' : ' failed. ') + tx(hash), r.status === 'success' ? 'ok' : 'err');

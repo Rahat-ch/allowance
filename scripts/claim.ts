@@ -23,7 +23,7 @@ const setup = {
   policy: { dailyCap: u("100"), autoLimit: u("5"), hardCeiling: u("50"), velocityLimit: 20 },
   payees: ["0xC5c3c0A59BaA85B93469ddB764b1686667E7e2F3" as Address],
   swapper: D.uniswapV4Swapper as Address,
-  pools: [{ tokenOut: D.mockWETH as Address, fee: D.uniswap.pool.fee, tickSpacing: D.uniswap.pool.tickSpacing, minOutPerInWad: BigInt(D.uniswap.pool.minOutPerInWad) }],
+  pools: D.uniswap.pools.map((p) => ({ tokenOut: p.token as Address, fee: p.fee, tickSpacing: p.tickSpacing, minOutPerInWad: BigInt(p.minOutPerInWad) })),
 };
 const { request } = await pub.simulateContract({
   address: D.allowanceFactory as Address, abi: allowanceFactoryAbi, functionName: "createFor",

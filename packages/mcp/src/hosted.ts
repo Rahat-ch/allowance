@@ -26,6 +26,11 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
   const agentOf = (token: string): Address => privateKeyToAccount(keyFor(token)).address;
   const isToken = (t: string) => TOKEN_RE.test(t);
 
+  const symbols = new Map<string, string>(((deployments as any).uniswap.pools as { token: string; symbol: string }[]).map((p) => [p.token.toLowerCase(), p.symbol]));
+  const symbolOf = async (t: Address) =>
+    symbols.get(t.toLowerCase()) ??
+    (await pub.readContract({ address: t, abi: [{ type: "function", name: "symbol", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] }], functionName: "symbol" }).catch(() => "?"));
+
   const urls = (agent: string, allowance?: string) => ({
     claimUrl: `${opts.publicUrl}/claim/${agent}`,
     ownerUrl: allowance ? `${opts.publicUrl}/owner/${allowance}` : undefined,
@@ -97,7 +102,7 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
           ens_name: name ?? null,
           ...(name ? { profile_url: `${opts.publicUrl}/agent/${name}` } : { ens_hint: "No ENS name yet: your human can name you from the owner dashboard." }),
           payees: l.payees,
-          swap_tokens: l.swap_tokens.map((p) => p.token),
+          swap_tokens: await Promise.all(l.swap_tokens.map(async (p) => ({ symbol: await symbolOf(p.token), token: p.token, pool: `Uniswap v4, fee ${p.fee / 10000}%` }))),
           ...(calls ? { allowed_calls: calls.filter((c) => !c.builtin).map((c) => ({ function: c.fn, targets: c.targets })) } : {}),
         };
       },

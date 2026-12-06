@@ -55,6 +55,16 @@ const claimed =
   (fn: (c: AllowanceClient, args: any, ctx: ToolContext) => Promise<unknown>) => async (args: any, ctx: ToolContext) =>
     ctx.client ? fn(ctx.client, args, ctx) : unclaimed(ctx);
 
+// token_out may be a symbol from swap_tokens (e.g. "mWBTC" or "WBTC"); the contract still checks the pool is allowed.
+const withToken = async (a: any, ctx: ToolContext) => {
+  if (/^0x[0-9a-fA-F]{40}$/.test(a.token_out) || !ctx.lists) return a;
+  const want = String(a.token_out).toLowerCase().replace(/^m(?=[a-z])/, "");
+  const { swap_tokens } = (await ctx.lists()) as { swap_tokens: { symbol: string; token: string }[] };
+  const hit = swap_tokens.find((t) => t.symbol.toLowerCase().replace(/^m(?=[a-z])/, "") === want);
+  if (!hit) throw new Error(`unknown token_out "${a.token_out}": use an address or one of ${swap_tokens.map((t) => t.symbol).join(", ") || "(none allowed)"}`);
+  return { ...a, token_out: hit.token };
+};
+
 const withApproveUrl = (r: any, ctx: ToolContext) =>
   r?.result === "pending" && ctx.ownerUrl ? { ...r, approve_url: ctx.ownerUrl } : r;
 
@@ -90,12 +100,13 @@ export const TOOLS: Tool[] = [
     title: "Quote a swap",
     description: "How much of token_out you'd get for amount_in of the budget token on Uniswap v4. Read-only.",
     input: {
-      token_out: z.string().describe("Token to buy (address); must be allowed by the owner"),
+      token_out: z.string().describe("Token to buy: address or symbol from swap_tokens in your budget (e.g. mWBTC)"),
       amount_in: amount.describe('Budget token to spend, e.g. "1.5"'),
     },
     readOnly: true,
-    run: claimed(async (c, a) => {
+    run: claimed(async (c, a, ctx) => {
       try {
+        a = await withToken(a, ctx);
         const q = await c.quoteSwap(a);
         return { token_out: q.tokenOut, amount_in: a.amount_in, expected_out: q.display };
       } catch (e) {
@@ -109,13 +120,20 @@ export const TOOLS: Tool[] = [
     description:
       "Swap the budget token into an owner-allowed token on Uniswap v4. Same rules as a spend: counts against your caps, may need approval. Output stays in the Allowance.",
     input: {
-      token_out: z.string().describe("Token to buy (address)"),
+      token_out: z.string().describe("Token to buy: address or symbol from swap_tokens in your budget"),
       amount_in: amount.describe('Budget token to spend, e.g. "1.5"'),
       max_slippage_bps: z.number().int().min(1).max(1000).optional().describe("Default 100 (1%)"),
       memo: z.string().max(140).optional(),
       request_id: requestId.optional(),
     },
-    run: claimed(async (c, a, ctx) => withApproveUrl(await c.swap(a), ctx)),
+    run: claimed(async (c, a, ctx) => {
+      try {
+        a = await withToken(a, ctx);
+      } catch (e) {
+        return { error: (e as Error).message };
+      }
+      return withApproveUrl(await c.swap(a), ctx);
+    }),
   },
   {
     name: "allowance_get_request",

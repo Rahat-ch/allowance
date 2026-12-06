@@ -57,6 +57,8 @@ The owner side lives in the web dashboard (`/owner/<allowance>`) and in `scripts
 | Example agent name | [`demo.agentallowance.eth`](https://allowance.rahatcodes.com/agent/demo.agentallowance.eth) → the Allowance above (`agent-account` = its Bloxchain account) |
 | MockUSDC (budget token, 6 dp) | [`0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e`](https://sepolia.etherscan.io/address/0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e) |
 | MockWETH | [`0x221172aF2b42F3571C443ca3B6f6da39613e174B`](https://sepolia.etherscan.io/address/0x221172aF2b42F3571C443ca3B6f6da39613e174B) |
+| MockWBTC | [`0x2CeE74Bec38B569362AC1443744bcA1F3C87ed99`](https://sepolia.etherscan.io/address/0x2CeE74Bec38B569362AC1443744bcA1F3C87ed99) |
+| MockUNI | [`0x9650967bb9c166D1575254Eeb78725DAE6285353`](https://sepolia.etherscan.io/address/0x9650967bb9c166D1575254Eeb78725DAE6285353) |
 
 ## Uniswap v4 integration
 
@@ -81,11 +83,16 @@ Agent swaps run on Uniswap v4 under the same guardrails as payments. The `Allowa
 - Quoter `0x61B3f2011A92d183C7dbaDBdA940a7555Ccf9227`
 - Permit2 `0x000000000022D473030F116dDEE9F6B43aC78BA3`
 
-**Pool:** MockUSDC/MockWETH, fee 3000, tick spacing 60, no hooks, about 3000 USDC per WETH.
+**Pools:** three hookless v4 pools against the budget token (MockUSDC), each fee 3000, tick spacing 60, seeded with full-range liquidity by [`CreatePool.s.sol`](contracts/script/CreatePool.s.sol). A new claim allows all three, each with an owner price floor about 25% below the seeded price. The agent sees them as `swap_tokens` in its budget and can name them by symbol (`"token_out": "WBTC"`).
+
+| Pool | Seeded price | Owner floor | Initialize | Agent swap |
+|---|---|---|---|---|
+| mUSDC/mWETH | 3,000 USDC | 4,000 USDC | [`0x124a…1a35`](https://sepolia.etherscan.io/tx/0x124a42b1907c740c90394c4dcc9cbb173bc7d403920af60b6afe35f608231a35) | [`0xd371…9b9c`](https://sepolia.etherscan.io/tx/0xd37125b9ec930204aa2a1ba8032950a33eccdcd9e82fa9dbda62f1c83fbb2b9c) |
+| mUSDC/mWBTC | 90,000 USDC | 120,000 USDC | [`0xb963…31c1`](https://sepolia.etherscan.io/tx/0xb963f6bef18a14de316072396060e497e606c3310ba652921ed7acbd043331c1) | [`0xd9cc…315b`](https://sepolia.etherscan.io/tx/0xd9cc5ac5f5cfaceb905bd386a970f3f0c5418a2000db794c7f902681751d315b) |
+| mUSDC/mUNI | 10 USDC | 13.33 USDC | [`0xb1f7…f385`](https://sepolia.etherscan.io/tx/0xb1f76ddcf92ead146a01255e83c6464d6d345946329934bdef95cffee947f385) | [`0xf826…3587`](https://sepolia.etherscan.io/tx/0xf82622c783fe3517504e3beb4f733ae9134d3faf5f254dccb59b90aa1b203587) |
 
 **Onchain evidence:**
 - Swapper deploy: [`0x6dcf…8f22`](https://sepolia.etherscan.io/tx/0x6dcfdc2608d9753461f2814e0996c3c4062dbfb3c2795b852bd3fcaacada8f22)
-- Pool initialize: [`0x124a…1a35`](https://sepolia.etherscan.io/tx/0x124a42b1907c740c90394c4dcc9cbb173bc7d403920af60b6afe35f608231a35)
 - Liquidity seeded: [`0x3a21…e7f3`](https://sepolia.etherscan.io/tx/0x3a211a1d0a55523428ed117c41e8862b4b0b018ce4f4bfbeffe1d41553e4e7f3)
 - Agent swap through an Allowance (`SwapExecuted`): [`0xd371…9b9c`](https://sepolia.etherscan.io/tx/0xd37125b9ec930204aa2a1ba8032950a33eccdcd9e82fa9dbda62f1c83fbb2b9c)
 

@@ -2,6 +2,8 @@
   "chainId": 11155111,
   "mockUSDC": "0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e",
   "mockWETH": "0x221172aF2b42F3571C443ca3B6f6da39613e174B",
+  "mockWBTC": "0x2CeE74Bec38B569362AC1443744bcA1F3C87ed99",
+  "mockUNI": "0x9650967bb9c166D1575254Eeb78725DAE6285353",
   "allowanceFactory": "0x3d1BD7CF27FF3d0Ee2A6B41B7b32777233869E83",
   "uniswapV4Swapper": "0xF9c868b8EB3926149000CA1aA2A1F53742c9cA70",
   "uniswap": {
@@ -12,7 +14,30 @@
       "hooks": "0x0000000000000000000000000000000000000000",
       "minOutPerInWad": "250000000000000000000000000"
     },
-    "quoter": "0x61B3f2011A92d183C7dbaDBdA940a7555Ccf9227"
+    "quoter": "0x61B3f2011A92d183C7dbaDBdA940a7555Ccf9227",
+    "pools": [
+      {
+        "symbol": "mWETH",
+        "token": "0x221172aF2b42F3571C443ca3B6f6da39613e174B",
+        "fee": 3000,
+        "tickSpacing": 60,
+        "minOutPerInWad": "250000000000000000000000000"
+      },
+      {
+        "symbol": "mWBTC",
+        "token": "0x2CeE74Bec38B569362AC1443744bcA1F3C87ed99",
+        "fee": 3000,
+        "tickSpacing": 60,
+        "minOutPerInWad": "833333333333333"
+      },
+      {
+        "symbol": "mUNI",
+        "token": "0x9650967bb9c166D1575254Eeb78725DAE6285353",
+        "fee": 3000,
+        "tickSpacing": 60,
+        "minOutPerInWad": "75000000000000000000000000000"
+      }
+    ]
   },
   "bloxchain": {
     "sdk": "@bloxchain/sdk@2.0.2",

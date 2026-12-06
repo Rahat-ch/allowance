@@ -108,7 +108,7 @@ When they say they're done, call \`allowance_get_budget\` again.
 Once claimed, check \`ens_name\` in your budget: if your user named you, introduce yourself by that name (e.g. \`grok.agentallowance.eth\`) and share your \`profile_url\`, where anyone can check your limits live. Then summarize your budget in plain words: what you can spend without asking, the hard ceiling, the daily cap, who you can pay, and what you can swap into. Then offer examples, such as:
 
 - "Pay the coffee shop 3 USDC" (paid instantly if it's under the auto limit)
-- "Swap 2 USDC into WETH on Uniswap" (get a quote first with \`allowance_quote_swap\`)
+- "Swap 2 USDC into WETH on Uniswap" (get a quote first with \`allowance_quote_swap\`), or "which tokens can you swap into?"
 - "Buy something for 20 USDC" (this waits for their approval; give them the \`approve_url\`)
 - "What's left in my budget today?"
 - "Is my request approved yet?"
@@ -125,7 +125,7 @@ Once claimed, check \`ens_name\` in your budget: if your user named you, introdu
 | \`allowance_list_pending\` | none | Requests waiting for your human |
 | \`allowance_call_contract\` | \`target\`, \`function\`, \`args\` | Ask your account to make a call. Spend and swap on your Allowance, plus the \`allowed_calls\` your user added (in your budget), go through; the rest is refused onchain |
 
-Demo payee: \`${DEMO_PAYEE}\` (a coffee shop). Swappable token: WETH \`${deployments.mockWETH}\`.
+Demo payee: \`${DEMO_PAYEE}\` (a coffee shop). Swappable tokens (Uniswap v4 pools against mUSDC): ${(deployments as any).uniswap.pools.map((p: any) => `${p.symbol} \`${p.token}\``).join(", ")}. \`token_out\` takes the address or the symbol.
 
 ## Results and rules
 
@@ -227,7 +227,7 @@ export function claimPage(agent: string) {
 </div>
 <p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" >${DEMO_PAYEE}</textarea></p>
 <p><label>Agent name (ENS, optional)</label><span class="row" style="flex-wrap:nowrap"><input id="ename" placeholder="grok" style="max-width:220px"><span class="mono muted" id="eparent">.agentallowance.eth</span></span><span class="muted" id="echeck" style="display:block;margin-top:6px;font-size:13px">A public name for your agent on Sepolia ENS. It resolves to the agent's Allowance (so anyone can pay it by name) and points to its account and MCP endpoint.</span></p>
-<p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
+<p class="muted">The agent can also swap into mWETH, mWBTC and mUNI on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
 <div class="box" style="margin:14px 0"><b>Guarded by Bloxchain</b><br><span class="muted">Your agent gets its own Bloxchain smart account, owned by you. Its key can sign exactly two kinds of transaction there: <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs (moving tokens, calling another contract, withdrawing) is refused onchain before anything runs. Our relay pays the agent's gas, so its key holds nothing. Setup: two transactions, then two free signatures (listed below).</span></div>
 <p style="margin:16px 0 0"><b>What your wallet will ask for</b> <span class="muted">· 4 prompts in this order, plus 1 if you name your agent</span></p>
 <ol class="steps" id="steps">
@@ -286,7 +286,7 @@ $('go').onclick = async () => {
         token: D.mockUSDC,
         policy: { dailyCap: u($('daily').value), autoLimit: u($('auto').value), hardCeiling: u($('ceil').value), velocityLimit: Number($('vel').value) },
         payees, swapper: D.uniswapV4Swapper,
-        pools: [{ tokenOut: D.mockWETH, fee: D.uniswap.pool.fee, tickSpacing: D.uniswap.pool.tickSpacing, minOutPerInWad: BigInt(D.uniswap.pool.minOutPerInWad) }],
+        pools: D.uniswap.pools.map(p => ({ tokenOut: p.token, fee: p.fee, tickSpacing: p.tickSpacing, minOutPerInWad: BigInt(p.minOutPerInWad) })),
       };
       step('create');
       hash = await w.writeContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'createFor', args: [setup, 0n, u($('fund').value)] });
@@ -337,7 +337,7 @@ export function ownerPage(allowance: string) {
 <div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Add a payee (wallet or contract address)</label><input id="p_new" placeholder="0x…"></div><div><label>&nbsp;</label><button id="p_add">Add payee</button></div></div></div>
 <h2>What the agent can swap into (Uniswap v4)</h2><div class="box"><table><thead><tr><th>Token</th><th>Price floor</th><th>Pool</th><th></th></tr></thead><tbody id="pools"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody></table>
 <div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Token address</label><input id="s_tok" placeholder="0x…"></div><div><label>Min tokens per 1 USDC (floor)</label><input id="s_floor" placeholder="0 = no floor"></div><div><label>Fee (pips)</label><input id="s_fee" value="3000"></div><div><label>Tick spacing</label><input id="s_ts" value="60"></div><div><label>&nbsp;</label><button id="s_add">Allow / update</button></div></div>
-<p class="muted">Needs a Uniswap v4 pool of USDC and that token with this fee and tick spacing. Swaps never pay out below the floor, whatever the agent asks for.</p></div>
+<p class="row" id="knownPools" style="gap:8px;flex-wrap:wrap"></p><p class="muted">Needs a Uniswap v4 pool of USDC and that token with this fee and tick spacing. Swaps never pay out below the floor, whatever the agent asks for.</p></div>
 <div id="callsBox" style="display:none"><h2>Other contracts the agent can call (Bloxchain)</h2><div class="box"><p class="muted">Its key can always sign <code>spend</code> and <code>swap</code> on this Allowance. Add a contract function here and the agent's Bloxchain account will also allow that call, on that contract only. Everything else stays refused onchain. Each change takes up to two free signatures. These calls don't move the Allowance's money: the account itself holds none.</p>
 <table><thead><tr><th>Function</th><th>Contract</th><th></th></tr></thead><tbody id="calls"></tbody></table>
 <div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Contract address</label><input id="c_tgt" placeholder="0x…"></div><div style="grid-column:span 2"><label>Function signature</label><input id="c_fn" placeholder="mint(address,uint256)"></div><div><label>&nbsp;</label><button id="c_add">Allow call</button></div></div></div></div>
@@ -471,6 +471,13 @@ $('s_add').onclick = async () => {
     act('setSwapPool', [t, Number($('s_fee').value), Number($('s_ts').value), wad]);
   } catch (e) { say(e.shortMessage || e.message, 'err'); }
 };
+$('knownPools').innerHTML = '<span class="muted">Our Sepolia pools:</span> ' + D.uniswap.pools.map(p => '<button class="ghost" data-known="' + p.token + '">' + p.symbol + '</button>').join(' ');
+document.querySelectorAll('[data-known]').forEach(b => b.onclick = async () => {
+  const p = D.uniswap.pools.find(x => x.token === b.dataset.known);
+  const { decimals } = await tokenInfo(p.token);
+  $('s_tok').value = p.token; $('s_fee').value = p.fee; $('s_ts').value = p.tickSpacing;
+  $('s_floor').value = formatUnits(BigInt(p.minOutPerInWad) * 1000000n / 1000000000000000000n, decimals);
+});
 $('c_add').onclick = () => {
   const t = $('c_tgt').value.trim(), fn = $('c_fn').value.trim();
   if (!/^0x[0-9a-fA-F]{40}$/.test(t) || !/^[A-Za-z_][A-Za-z0-9_]*\\(.*\\)$/.test(fn)) return say('Enter a contract address and a function signature like mint(address,uint256).', 'err');

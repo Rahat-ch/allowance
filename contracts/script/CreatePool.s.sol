@@ -15,7 +15,7 @@ interface IMintable {
 ///   USDC=0x... [TOKEN=0x...] [FEE=3000] [TICK_SPACING=60] [USDC_AMOUNT=300000000000] [TOKEN_AMOUNT=100e18] \
 ///   forge script script/CreatePool.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast
 ///
-/// If TOKEN is unset a fresh MockToken "Mock WETH" (18 decimals) is deployed. Both tokens must have an open
+/// If TOKEN is unset a fresh MockToken is deployed: NAME / SYMBOL / DECIMALS (default "Mock WETH", mWETH, 18). Both tokens must have an open
 /// `mint(address,uint256)` (MockUSDC / MockToken do); the script mints the liquidity amounts to the sender.
 /// Default price: 100 mWETH for 300,000 mUSDC = 3000 USDC per WETH.
 contract CreatePool is Script {
@@ -31,7 +31,15 @@ contract CreatePool is Script {
 
         vm.startBroadcast();
         address me = msg.sender;
-        if (other == address(0)) other = address(new MockToken("Mock WETH", "mWETH", 18));
+        if (other == address(0)) {
+            other = address(
+                new MockToken(
+                    vm.envOr("NAME", string("Mock WETH")),
+                    vm.envOr("SYMBOL", string("mWETH")),
+                    uint8(vm.envOr("DECIMALS", uint256(18)))
+                )
+            );
+        }
         IMintable(usdc).mint(me, usdcAmount);
         IMintable(other).mint(me, otherAmount);
 

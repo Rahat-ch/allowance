@@ -10,10 +10,11 @@ import { randomBytes } from "node:crypto";
 import { createAllowanceClient, allowanceFactoryAbi, deployments, type AllowanceClient } from "@allowance/core";
 import type { ToolContext } from "./server.ts";
 import type { Blox } from "./blox.ts";
+import type { Lists } from "./lists.ts";
 
 const TOKEN_RE = /^alw_[0-9a-f]{48}$/;
 
-export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string; blox: Blox }) {
+export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string; blox: Blox; lists: Lists }) {
   const rpcUrl = opts.rpcUrl ?? "https://ethereum-sepolia-rpc.publicnode.com";
   const pub = createPublicClient({ chain: sepolia, transport: http(rpcUrl) });
   const factory = deployments.allowanceFactory as Address;
@@ -85,6 +86,14 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
       agent: client.agent,
       ...urls(key.address, client.address),
       call: governed ? (target, data) => opts.blox.agentCall(client.agent as Address, key, target, data) : undefined,
+      lists: async () => {
+        const [l, calls] = await Promise.all([opts.lists.get(client.address), governed ? opts.blox.permissions(client.agent as Address) : undefined]);
+        return {
+          payees: l.payees,
+          swap_tokens: l.swap_tokens.map((p) => p.token),
+          ...(calls ? { allowed_calls: calls.filter((c) => !c.builtin).map((c) => ({ function: c.fn, targets: c.targets })) } : {}),
+        };
+      },
     };
   };
 

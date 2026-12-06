@@ -14,6 +14,9 @@ import { configFromEnv, createAllowanceClient, type AllowanceClient } from "@all
 import { createServer, TOOLS, type ToolContext } from "./server.ts";
 import { createHosted } from "./hosted.ts";
 import { createBlox } from "./blox.ts";
+import { createLists } from "./lists.ts";
+import { createPublicClient, http } from "viem";
+import { sepolia } from "viem/chains";
 import { landing, agentMd, claimPage, ownerPage, abiJson } from "./web.ts";
 
 const argv = process.argv.slice(2);
@@ -28,7 +31,11 @@ if (!argv.includes("--http")) {
   const port = Number(argv[argv.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
   const base = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, "");
   const blox = createBlox({ secret, rpcUrl: process.env.ALLOWANCE_RPC_URL });
-  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL, blox });
+  const lists = createLists(
+    createPublicClient({ chain: sepolia, transport: http(process.env.ALLOWANCE_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com") }) as any,
+    (a) => blox.createdBlock(a),
+  );
+  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL, blox, lists });
 
   // Optional legacy single-agent mode (the first Grok demo).
   const legacyToken = process.env.ALLOWANCE_MCP_TOKEN;
@@ -114,6 +121,30 @@ if (!argv.includes("--http")) {
         try {
           const key = url.searchParams.get("key");
           return sendJson(res, 200, await blox.readiness(bready[1] as `0x${string}`, bready[2] as `0x${string}`, key && ADDR.test(key) ? (key as `0x${string}`) : undefined));
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
+      // The owner dashboard: current payees and swap tokens (from events), and the agent's extra allowed calls.
+      const alists = path.match(/^\/api\/allowance\/(0x[0-9a-fA-F]{40})\/lists$/);
+      if (alists) {
+        try {
+          return sendJson(res, 200, await lists.get(alists[1] as `0x${string}`));
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
+      const bperms = path.match(/^\/api\/blox\/permissions\/(0x[0-9a-fA-F]{40})$/);
+      if (bperms) return sendJson(res, 200, { calls: await blox.permissions(bperms[1] as `0x${string}`).catch(() => []) });
+      if (path === "/api/blox/permit") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "POST" });
+        if (limited(`blox:${ipOf(req)}`, 120)) return sendJson(res, 429, { error: "slow down" });
+        const b = JSON.parse((await readBody(req)) || "{}");
+        if (!ADDR.test(b.account ?? "") || !ADDR.test(b.allowance ?? "") || !ADDR.test(b.target ?? "") || typeof b.fn !== "string" || b.fn.length > 200)
+          return sendJson(res, 400, { error: "account, allowance, target and fn required" });
+        if (limited(`blox-acct:${String(b.account).toLowerCase()}`, 30)) return sendJson(res, 429, { error: "too many requests for this account" });
+        try {
+          return sendJson(res, 200, await blox.preparePermit(b.account, b.allowance, b.target, b.fn, !!b.remove));
         } catch (e) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
         }

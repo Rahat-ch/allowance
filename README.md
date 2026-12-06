@@ -42,7 +42,7 @@ Set me up with Allowance: https://allowance.rahatcodes.com/agent.md
 | Grok (X chat), hosted agents | Hosted MCP: `https://allowance.rahatcodes.com/mcp` with a per-agent bearer token from `/api/provision` |
 | Scripts | `packages/core` TypeScript client (viem) |
 
-The owner side lives in the web dashboard (`/owner/<allowance>`) and in `scripts/owner.ts`: list, approve and reject pending requests; add or remove payees; pause, revoke, and extend the agent's expiry.
+The owner side lives in the web dashboard (`/owner/<allowance>`) and in `scripts/owner.ts`: list, approve and reject pending requests; edit the limits (auto limit, ceiling, daily cap, spends per hour); add or remove payees and swap tokens (with a price floor); allow or remove extra contract calls for the agent's Bloxchain account; pause, revoke, withdraw, and extend the agent's expiry. The current payees and swap tokens are rebuilt from the Allowance's `PayeeSet` / `SwapPoolSet` events.
 
 ## Deployments (Ethereum Sepolia)
 
@@ -105,6 +105,8 @@ The agent doesn't transact from its own key. Each agent gets a [Bloxchain](https
 So a prompt-injected agent can't move tokens, approve a drainer, or call some other contract: its key can't sign anything the account will run except a spend or swap, and those hit the Allowance's limits. The key holds no ETH and no tokens. The human keeps their own wallet as the Allowance's owner, so approving, pausing and withdrawing are ordinary transactions.
 
 The MCP server exposes `allowance_call_contract` so an agent (or a judge) can try any call through its account and get the refusal back with its transaction hash.
+
+**Extra calls, chosen by the owner.** From the dashboard the human can allow one more function on one contract (say `mint(address,uint256)` on a token). That's two owner signatures: a guard batch (register the function, whitelist that contract) and a role batch (grant the agent role signing, the relay execution). The agent then sees it under `allowed_calls` in its budget and makes it with `allowance_call_contract`; the same function on any other contract is still refused. Removing it whitelists the contract out and, once no contract is left, takes the grant off the role. The account holds no money, so these calls never touch the budget. Tested on a Sepolia fork in `scripts/blox-agent-e2e.ts` (step 8): refused before, executed after, refused on another contract, refused again after removal.
 
 **Flow.** Claiming mints the account (`cloneBlox(human, relay, human, 24h)`), creates the Allowance with the account as agent (`createFor`), then the human signs two meta-transactions: a guard batch (register `spend` and `swap`, whitelist the Allowance as their only target) and a role batch (create `ALLOWANCE_AGENT`, add the agent's key, grant it signing on those two functions and on the execution handler, grant the relay execution). At runtime the server signs each spend or swap with the agent's key (EIP-712) and the relay submits it. The server first simulates the call as the account, so the agent still gets precise results (`paid`, `pending`, `blocked: DailyCapExceeded`, ...).
 

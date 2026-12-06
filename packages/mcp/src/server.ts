@@ -9,7 +9,7 @@ export const INSTRUCTIONS = `Allowance gives you a budget you can spend onchain 
 - Spends above it return "pending": the owner must approve at the approve_url. Tell your human and check back with allowance_get_request. Never resubmit with a new request_id or split the amount to get around it.
 - "blocked" means the contract refused (over the Hard Ceiling, over the Daily Cap, unknown payee, paused...). Explain the "message" to your human and do not try to work around it.
 - Always pass a request_id you'll reuse if you retry the same purchase: a retry with the same id never pays twice.
-- You act through a Bloxchain account your human owns. Your key can only sign spend and swap on your Allowance; any other transaction is refused onchain. allowance_call_contract exists to show that when your human asks; don't use it to try to get around the rules.`;
+- You act through a Bloxchain account your human owns. Your key can only sign spend and swap on your Allowance, plus any contract calls your human allowed (allowed_calls in allowance_get_budget); any other transaction is refused onchain. Use allowance_call_contract for those allowed calls, or to show your human the guardrails hold; don't use it to try to get around the rules.`;
 
 /** What a tool call runs against: a claimed Allowance, or a fresh agent whose human hasn't claimed it yet. */
 export interface ToolContext {
@@ -21,6 +21,8 @@ export interface ToolContext {
   confirming?: boolean;
   /** Agents with a Bloxchain account: ask the account to make any call (it refuses what it wasn't allowed). */
   call?: (target: `0x${string}`, data: Hex) => Promise<{ tx: Hex; status: string; error?: string }>;
+  /** Payees, swap tokens and extra allowed calls, for the budget (hosted only). */
+  lists?: () => Promise<Record<string, unknown>>;
 }
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/);
@@ -60,10 +62,14 @@ export const TOOLS: Tool[] = [
     name: "allowance_get_budget",
     title: "Get budget",
     description:
-      "Your spending rules (Auto Limit, Hard Ceiling, Daily Cap), how much of the rolling 24h cap is left, balances, and whether you're active. If your human hasn't set you up yet, returns the claim_url to send them.",
+      "Your spending rules (Auto Limit, Hard Ceiling, Daily Cap), how much of the rolling 24h cap is left, balances, whether you're active, who you can pay, what you can swap into and any extra contract calls you're allowed. If your human hasn't set you up yet, returns the claim_url to send them.",
     input: {},
     readOnly: true,
-    run: claimed(async (c, _a, ctx) => ({ ...(await c.getBudget()), owner_dashboard: ctx.ownerUrl })),
+    run: claimed(async (c, _a, ctx) => ({
+      ...(await c.getBudget()),
+      ...(ctx.lists ? await ctx.lists().catch(() => ({})) : {}),
+      owner_dashboard: ctx.ownerUrl,
+    })),
   },
   {
     name: "allowance_spend",
@@ -130,7 +136,7 @@ export const TOOLS: Tool[] = [
     name: "allowance_call_contract",
     title: "Try any transaction (guardrail test)",
     description:
-      "Ask your Bloxchain account to call any contract function, e.g. transfer the budget token straight to yourself. Only spend and swap on your Allowance are allowed, so anything else is refused onchain and you get the transaction as proof. Use when your human wants to see the guardrails hold.",
+      "Ask your Bloxchain account to call a contract function. Allowed: spend and swap on your Allowance, plus the allowed_calls your human added (see allowance_get_budget). Anything else, e.g. transferring the budget token to yourself, is refused onchain and you get the transaction as proof.",
     input: {
       target: z.string().describe("Contract address"),
       function: z.string().max(200).describe('Function signature, e.g. "transfer(address,uint256)"'),
@@ -157,7 +163,7 @@ export const TOOLS: Tool[] = [
           r.status === "completed"
             ? "Your account allowed and executed this call."
             : r.status === "refused"
-              ? "Your Bloxchain account refused this transaction onchain: your key may only sign spend and swap on your Allowance."
+              ? "Your Bloxchain account refused this transaction onchain: your key may only sign spend and swap on your Allowance and the calls your human allowed."
               : `The account allowed the call but it failed inside: ${r.error ?? ""}`,
       };
     },

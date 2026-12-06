@@ -117,7 +117,7 @@ Once claimed, summarize your budget in plain words: what you can spend without a
 | \`allowance_swap\` | \`token_out\`, \`amount_in\`, \`max_slippage_bps\`, \`memo\`, \`request_id\` | Swap the budget token on Uniswap v4 |
 | \`allowance_get_request\` | \`request_id\` | pending / paid / rejected / expired / cancelled |
 | \`allowance_list_pending\` | none | Requests waiting for your human |
-| \`allowance_call_contract\` | \`target\`, \`function\`, \`args\` | Guardrail test: ask your account to make any call. Only spend and swap on your Allowance go through; the rest is refused onchain |
+| \`allowance_call_contract\` | \`target\`, \`function\`, \`args\` | Ask your account to make a call. Spend and swap on your Allowance, plus the \`allowed_calls\` your user added (in your budget), go through; the rest is refused onchain |
 
 Demo payee: \`${DEMO_PAYEE}\` (a coffee shop). Swappable token: WETH \`${deployments.mockWETH}\`.
 
@@ -255,6 +255,21 @@ export function ownerPage(allowance: string) {
 <div class="kv" id="kv"></div>
 <div class="box" id="gov" style="margin-top:16px"></div>
 <h2>Waiting for you</h2><div class="box"><table><thead><tr><th>Request</th><th>Type</th><th>Amount</th><th>To</th><th></th></tr></thead><tbody id="pending"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div>
+<h2>Limits</h2><div class="box"><div class="grid">
+<div><label>Auto-approve up to (USDC)</label><input id="e_auto"></div>
+<div><label>Hard ceiling per spend (USDC)</label><input id="e_ceil"></div>
+<div><label>Daily cap (USDC)</label><input id="e_daily"></div>
+<div><label>Max spends per hour</label><input id="e_vel"></div>
+</div><div class="row" style="margin-top:12px"><button id="e_save">Save limits</button><span class="muted">Applies to the agent's next request.</span></div>
+<div class="grid" style="margin-top:14px"><div><label>Agent access: extend to (days from now)</label><input id="e_days" placeholder="7"></div><div><label>&nbsp;</label><button class="ghost" id="e_extend">Set expiry</button></div></div></div>
+<h2>Who the agent can pay</h2><div class="box"><table><tbody id="payees"><tr><td class="muted">Loading…</td></tr></tbody></table>
+<div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Add a payee (wallet or contract address)</label><input id="p_new" placeholder="0x…"></div><div><label>&nbsp;</label><button id="p_add">Add payee</button></div></div></div>
+<h2>What the agent can swap into (Uniswap v4)</h2><div class="box"><table><thead><tr><th>Token</th><th>Price floor</th><th>Pool</th><th></th></tr></thead><tbody id="pools"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody></table>
+<div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Token address</label><input id="s_tok" placeholder="0x…"></div><div><label>Min tokens per 1 USDC (floor)</label><input id="s_floor" placeholder="0 = no floor"></div><div><label>Fee (pips)</label><input id="s_fee" value="3000"></div><div><label>Tick spacing</label><input id="s_ts" value="60"></div><div><label>&nbsp;</label><button id="s_add">Allow / update</button></div></div>
+<p class="muted">Needs a Uniswap v4 pool of USDC and that token with this fee and tick spacing. Swaps never pay out below the floor, whatever the agent asks for.</p></div>
+<div id="callsBox" style="display:none"><h2>Other contracts the agent can call (Bloxchain)</h2><div class="box"><p class="muted">Its key can always sign <code>spend</code> and <code>swap</code> on this Allowance. Add a contract function here and the agent's Bloxchain account will also allow that call, on that contract only. Everything else stays refused onchain. Each change takes up to two free signatures. These calls don't move the Allowance's money: the account itself holds none.</p>
+<table><thead><tr><th>Function</th><th>Contract</th><th></th></tr></thead><tbody id="calls"></tbody></table>
+<div class="grid" style="margin-top:12px"><div style="grid-column:span 2"><label>Contract address</label><input id="c_tgt" placeholder="0x…"></div><div style="grid-column:span 2"><label>Function signature</label><input id="c_fn" placeholder="mint(address,uint256)"></div><div><label>&nbsp;</label><button id="c_add">Allow call</button></div></div></div></div>
 <h2>Withdraw</h2><div class="box"><div class="grid"><div><label>Amount (mUSDC)</label><input id="wamt" placeholder="amount"></div><div><label>To</label><input id="wto" placeholder="your wallet"></div><div><label>&nbsp;</label><button id="wgo" class="ghost">Withdraw</button></div></div></div>
 <h2>Controls</h2><div class="row"><button class="ghost" id="pause">Pause</button><button class="ghost" id="unpause">Unpause</button><button class="bad" id="revoke">Revoke agent forever</button></div>
 <p><span id="status" class="muted"></span></p>`,
@@ -272,9 +287,11 @@ async function load() {
   const status = revoked ? '<b class="err">revoked</b>' : paused ? '<b class="pend">paused</b>' : '<b class="ok">active</b>';
   $('kv').innerHTML = [['Status', status], ['Balance', f(bal) + ' mUSDC'], ['Left today', f(available)], ['Used today', f(used)], ['Auto-approve ≤', f(p.autoLimit)], ['Hard ceiling', f(p.hardCeiling)], ['Daily cap', f(p.dailyCap)], ['Held for pending', f(held)], ['Agent expires', new Date(Number(expiry)*1000).toLocaleDateString()]]
     .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('');
+  if (!filled) { filled = true; $('e_auto').value = f(p.autoLimit); $('e_ceil').value = f(p.hardCeiling); $('e_daily').value = f(p.dailyCap); $('e_vel').value = String(p.velocityLimit); }
   const link = a => '<a target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…</a>';
   if ((await api('/api/blox/account/' + agent)).isAccount) {
     const r = await api('/api/blox/ready/' + agent + '/' + A.address).catch(() => ({ ready: false }));
+    account = r.ready ? agent : null;
     $('gov').innerHTML = r.ready
       ? '<b class="ok">Guarded by Bloxchain</b> <span class="muted">· your agent acts through account '+link(agent)+', which you own. Its key '+link(r.agent_key)+' may sign only <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs is refused onchain. Our relay pays its gas.</span>'
       : '<b class="pend">Bloxchain setup unfinished</b> <span class="muted">· account '+link(agent)+' is this Allowance\\'s agent but isn\\'t configured yet, so the agent can\\'t spend. Open the claim link your agent sent you again to finish.</span>';
@@ -287,9 +304,81 @@ async function load() {
     if (r.status !== 1) continue;
     rows.push('<tr><td class="mono">'+label(id)+'</td><td>'+(r.kind===0?'pay':'swap')+'</td><td>'+f(r.amount)+'</td><td class="mono">'+r.payee.slice(0,8)+'…</td><td class="row"><button data-a="approve" data-id="'+id+'">Approve</button><button class="ghost" data-a="reject" data-id="'+id+'">Reject</button></td></tr>');
   }
+  await loadLists().catch(e => console.log('lists', e));
   $('pending').innerHTML = rows.join('') || '<tr><td colspan="5" class="muted">Nothing waiting.</td></tr>';
   document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a, b.dataset.id ? [b.dataset.id] : []));
 }
+
+const erc20 = [{ type:'function', name:'symbol', stateMutability:'view', inputs:[], outputs:[{type:'string'}] }, { type:'function', name:'decimals', stateMutability:'view', inputs:[], outputs:[{type:'uint8'}] }];
+const tokInfo = {};
+async function tokenInfo(t) {
+  if (!tokInfo[t]) {
+    const [symbol, decimals] = await Promise.all([pub.readContract({ address: t, abi: erc20, functionName: 'symbol' }).catch(() => t.slice(0,8)+'…'), pub.readContract({ address: t, abi: erc20, functionName: 'decimals' }).catch(() => 18)]);
+    tokInfo[t] = { symbol, decimals: Number(decimals) };
+  }
+  return tokInfo[t];
+}
+const addr = a => '<a class="mono" target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…'+a.slice(-4)+'</a>';
+let account = null, filled = false;
+
+async function loadLists() {
+  const l = await api('/api/allowance/' + A.address + '/lists');
+  $('payees').innerHTML = l.payees.map(p => '<tr><td>'+addr(p)+'</td><td class="row" style="justify-content:flex-end"><button class="ghost" data-payee="'+p+'">Remove</button></td></tr>').join('') || '<tr><td class="muted">No payees: the agent can only swap.</td></tr>';
+  const rows = [];
+  for (const p of l.swap_tokens) {
+    const t = await tokenInfo(p.token);
+    const floor = formatUnits(BigInt(p.minOutPerInWad) * 1000000n / 1000000000000000000n, t.decimals);
+    rows.push('<tr><td>'+t.symbol+' '+addr(p.token)+'</td><td>'+(p.minOutPerInWad === '0' ? 'none' : floor+' '+t.symbol+' per USDC')+'</td><td class="muted">fee '+p.fee+' · spacing '+p.tickSpacing+'</td><td class="row" style="justify-content:flex-end"><button class="ghost" data-pool="'+p.token+'">Remove</button></td></tr>');
+  }
+  $('pools').innerHTML = rows.join('') || '<tr><td colspan="4" class="muted">No swap tokens allowed.</td></tr>';
+  document.querySelectorAll('[data-payee]').forEach(b => b.onclick = () => act('setPayee', [b.dataset.payee, false]));
+  document.querySelectorAll('[data-pool]').forEach(b => b.onclick = () => act('setSwapPool', [b.dataset.pool, 0, 0, 0n]));
+  if (account) {
+    const { calls } = await api('/api/blox/permissions/' + account);
+    $('callsBox').style.display = '';
+    $('calls').innerHTML = calls.flatMap(c => c.targets.map(t => '<tr><td class="mono">'+c.fn+'</td><td>'+addr(t)+'</td><td class="row" style="justify-content:flex-end">'+(c.builtin ? '<span class="muted">always</span>' : '<button class="ghost" data-ct="'+t+'" data-cf="'+c.fn+'">Remove</button>')+'</td></tr>')).join('');
+    document.querySelectorAll('[data-ct]').forEach(b => b.onclick = () => permit(b.dataset.ct, b.dataset.cf, true));
+  }
+}
+
+async function permit(target, fn, remove) {
+  try {
+    if (!account) throw new Error('This agent has no Bloxchain account.');
+    for (let i = 0; i < 6; i++) {
+      const p = await api('/api/blox/permit', { account, allowance: A.address, target: getAddress(target), fn, remove });
+      if (p.done) { say((remove ? 'Removed. ' : 'Allowed. The agent can now call ') + (remove ? '' : fn + ' on ' + target.slice(0,10) + '… with allowance_call_contract.'), 'ok'); return safeLoad(); }
+      say((p.step === 'guard' ? (remove ? 'Remove the contract from the account\\'s list' : 'Register the function and allow this contract') : (remove ? 'Take the permission off the agent\\'s key' : 'Let the agent\\'s key sign it (and our relay send it)')) + ' · ' + p.steps_left + ' signature' + (p.steps_left > 1 ? 's' : '') + ' left. Sign in your wallet (free)…');
+      const s = await signAndSubmit(p);
+      if (s.status !== 'completed') throw new Error('That step failed ' + tx(s.tx) + '. Try again to resume.');
+    }
+  } catch (e) { say(e.shortMessage || e.message, 'err'); }
+}
+
+$('e_save').onclick = () => {
+  const u = v => parseUnits(String(v).trim() || '0', 6);
+  act('setPolicy', [{ dailyCap: u($('e_daily').value), autoLimit: u($('e_auto').value), hardCeiling: u($('e_ceil').value), velocityLimit: Number($('e_vel').value) }]);
+};
+$('e_extend').onclick = async () => {
+  const days = Number($('e_days').value || '7');
+  if (!(days > 0)) return say('Enter a number of days.', 'err');
+  act('setAgent', [await read('agent'), BigInt(Math.floor(Date.now()/1000) + Math.round(days * 86400))]);
+};
+$('p_add').onclick = () => { try { act('setPayee', [getAddress($('p_new').value.trim()), true]); } catch { say('Not an address.', 'err'); } };
+$('s_add').onclick = async () => {
+  try {
+    const t = getAddress($('s_tok').value.trim());
+    const { decimals } = await tokenInfo(t);
+    const floor = $('s_floor').value.trim() || '0';
+    // minOutPerInWad: tokenOut base units per USDC base unit, times 1e18.
+    const wad = parseUnits(floor, decimals) * 1000000000000000000n / 1000000n;
+    act('setSwapPool', [t, Number($('s_fee').value), Number($('s_ts').value), wad]);
+  } catch (e) { say(e.shortMessage || e.message, 'err'); }
+};
+$('c_add').onclick = () => {
+  const t = $('c_tgt').value.trim(), fn = $('c_fn').value.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(t) || !/^[A-Za-z_][A-Za-z0-9_]*\\(.*\\)$/.test(fn)) return say('Enter a contract address and a function signature like mint(address,uint256).', 'err');
+  permit(t, fn, false);
+};
 
 async function act(fn, args = []) {
   try {
@@ -299,6 +388,7 @@ async function act(fn, args = []) {
     say(fn + ' sent… ' + tx(hash));
     const r = await pub.waitForTransactionReceipt({ hash });
     say(fn + (r.status === 'success' ? ' done. ' : ' failed. ') + tx(hash), r.status === 'success' ? 'ok' : 'err');
+    if (fn === 'setPolicy') filled = false;
     safeLoad();
   } catch (e) { say(e.shortMessage || e.message, 'err'); }
 }

@@ -87,4 +87,42 @@ await pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: all
 const paused = await tool("allowance_spend", { payee: "0xC5c3c0A59BaA85B93469ddB764b1686667E7e2F3", amount: "1", request_id: "e2e-paused" });
 console.log("7 spend while paused:", paused.result, paused.reason);
 await pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: allowance, abi: allowanceAbi, functionName: "unpause" }) });
+
+// 8. The owner edits from the dashboard: limits, a new payee, and an extra call the agent may make through its account.
+const own = (functionName: any, args: any[]) => w.writeContract({ address: allowance, abi: allowanceAbi, functionName, args } as any).then((hash) => pub.waitForTransactionReceipt({ hash }));
+console.log("8 setPolicy:", (await own("setPolicy", [{ dailyCap: 300_000000n, autoLimit: 20_000000n, hardCeiling: 80_000000n, velocityLimit: 30 }])).status);
+const NEW_PAYEE = "0x000000000000000000000000000000000000bEEF";
+console.log("  setPayee:", (await own("setPayee", [NEW_PAYEE, true])).status);
+show("  lists", await api(`/api/allowance/${allowance}/lists`));
+const now12 = await tool("allowance_spend", { payee: NEW_PAYEE, amount: "12", request_id: "e2e-after-edit" });
+console.log("  spend 12 to new payee (now under auto limit):", now12.result, now12.tx);
+const mintFn = "mint(address,uint256)";
+const before = await tool("allowance_call_contract", { target: D.mockWETH, function: mintFn, args: [account, "1"] });
+console.log("  WETH mint before permit:", before.result);
+for (let i = 0; ; i++) {
+  const p = await api("/api/blox/permit", { account, allowance, target: D.mockWETH, fn: mintFn });
+  if (p.done) break;
+  const { EIP712Domain: _, ...types } = p.typedData.types;
+  const r = await api("/api/blox/submit", { id: p.id, signature: await owner.signTypedData({ ...p.typedData, types }) });
+  console.log(`  permit.${i} ${p.step} (${p.steps_left} left)`, r.status, r.tx);
+  if (r.status !== "completed") { console.log("FAILED", r); process.exit(1); }
+}
+show("  permissions", await api(`/api/blox/permissions/${account}`));
+const after = await tool("allowance_call_contract", { target: D.mockWETH, function: mintFn, args: [account, "1"] });
+console.log("  WETH mint after permit:", after.result, after.tx);
+const wrongTarget = await tool("allowance_call_contract", { target: D.mockUSDC, function: mintFn, args: [account, "1"] });
+console.log("  same function, other contract:", wrongTarget.result);
+const b2 = await tool("allowance_get_budget");
+show("  budget extras", { policy: b2.policy, payees: b2.payees, swap_tokens: b2.swap_tokens, allowed_calls: b2.allowed_calls });
+for (let i = 0; ; i++) {
+  const p = await api("/api/blox/permit", { account, allowance, target: D.mockWETH, fn: mintFn, remove: true });
+  if (p.done) break;
+  const { EIP712Domain: _, ...types } = p.typedData.types;
+  const r = await api("/api/blox/submit", { id: p.id, signature: await owner.signTypedData({ ...p.typedData, types }) });
+  console.log(`  unpermit.${i} ${p.step}`, r.status);
+}
+const removed = await tool("allowance_call_contract", { target: D.mockWETH, function: mintFn, args: [account, "1"] });
+console.log("  WETH mint after removal:", removed.result);
+console.log("  setPayee remove:", (await own("setPayee", [NEW_PAYEE, false])).status);
+show("  lists", await api(`/api/allowance/${allowance}/lists`));
 console.log(JSON.stringify({ agentKey: prov.agent, account, allowance }));

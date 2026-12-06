@@ -163,7 +163,17 @@ git clone --recursive https://github.com/Rahat-ch/allowance && cd allowance
 corepack enable && pnpm install
 cd contracts && forge test                     # unit tests
 forge test --fork-url https://ethereum-sepolia-rpc.publicnode.com --match-contract AllowanceSwapFork
+cd .. && pnpm typecheck
+
+# Run the hosted server (pages, MCP, Bloxchain relay, ENS) locally
+ALLOWANCE_SERVER_SECRET=<any 16+ chars> PUBLIC_URL=http://localhost:8799 pnpm tsx packages/mcp/src/index.ts --http --port 8799
+
+# End-to-end on an anvil fork of Sepolia (agent account, spends, swap, refusals, dashboard edits)
+anvil --fork-url https://ethereum-sepolia-rpc.publicnode.com --port 8545
+ALLOWANCE_RPC_URL=http://127.0.0.1:8545 tsx scripts/blox-agent-e2e.ts http://localhost:8799   # fund the relay and owner on the fork first
 ```
+
+The relay's address comes from `ALLOWANCE_SERVER_SECRET`; it needs a little Sepolia ETH to pay agents' gas. `scripts/ens-setup.ts` registers the ENS parent name once.
 
 ## License
 

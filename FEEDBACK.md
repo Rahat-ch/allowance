@@ -28,9 +28,6 @@ Notes from integrating Uniswap v4 into Allowance during ETHGlobal Agentic Market
 4. **Pulling in v4 libraries.** Adding `v4-core` and `v4-periphery` as dependencies brings in a large tree with its own remappings and compiler expectations. For a contract that only needs a handful of types and two interfaces, we vendored minimal interfaces instead (`contracts/src/uniswap/IV4.sol`). A small, versioned "interfaces only" package would make this easier.
 5. **Swap protection for agents.** Agents shouldn't choose their own slippage, so we added an owner-set per-pool price floor (`minOutPerInWad`) that the contract enforces whatever the agent asks for. A documented pattern or hook for "policy-bounded swaps", where a third party sets a minimum price, would be useful for agent builders.
 
-8. **A custom role also needs a grant on the handler.** `_validateMetaTx` checks the signer's permission on both the execution selector and the handler (`requestAndApproveExecution`). The owner has the handler built in, so owner-only examples never show it; a custom role signing through it fails `SignerNotAuthorized` until you add the handler grant (with `handlerForSelectors` from `resolveHandlerForSelectors`).
-9. **No reverse lookup from a wallet to its accounts.** We needed "which account's role holds this agent key". `getWalletRoles` is per account and gated, so we scan our own factory's events and call `hasRole` on each candidate. An indexed event on `ADD_WALLET` (role, wallet) would make this a single log query.
-
 ## Suggestions
 
 - An "agent swap" quickstart: a contract that swaps from a vault with an enforced price floor, plus the matching fork test.

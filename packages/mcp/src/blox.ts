@@ -355,6 +355,8 @@ export function createBlox(opts: { secret: string; rpcUrl?: string }) {
 
   return {
     broadcaster: bcast.address,
+    /** The relay's account (shared nonce manager): ENS records are written with it too. */
+    relayAccount: bcast,
     isAccount,
     /** Block the factory created this Allowance in (undefined if it isn't one of ours). */
     async createdBlock(allowance: Address) {

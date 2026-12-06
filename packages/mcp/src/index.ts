@@ -15,9 +15,12 @@ import { createServer, TOOLS, type ToolContext } from "./server.ts";
 import { createHosted } from "./hosted.ts";
 import { createBlox } from "./blox.ts";
 import { createLists } from "./lists.ts";
+import { createEns } from "./ens.ts";
+import { allowanceAbi, allowanceFactoryAbi, deployments } from "@allowance/core";
+import { verifyMessage, getAddress as toAddr } from "viem";
 import { createPublicClient, http } from "viem";
 import { sepolia } from "viem/chains";
-import { landing, agentMd, claimPage, ownerPage, abiJson } from "./web.ts";
+import { landing, agentMd, claimPage, ownerPage, agentPage, abiJson } from "./web.ts";
 
 const argv = process.argv.slice(2);
 
@@ -35,7 +38,10 @@ if (!argv.includes("--http")) {
     createPublicClient({ chain: sepolia, transport: http(process.env.ALLOWANCE_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com") }) as any,
     (a) => blox.createdBlock(a),
   );
-  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL, blox, lists });
+  const rpcUrl = process.env.ALLOWANCE_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
+  const pubc = createPublicClient({ chain: sepolia, transport: http(rpcUrl) });
+  const ens = createEns({ pub: pubc as any, relay: blox.relayAccount, rpcUrl, publicUrl: base });
+  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL, blox, lists, ens });
 
   // Optional legacy single-agent mode (the first Grok demo).
   const legacyToken = process.env.ALLOWANCE_MCP_TOKEN;
@@ -103,6 +109,8 @@ if (!argv.includes("--http")) {
       if (claim) return send(res, 200, claimPage(claim[1]), "text/html; charset=utf-8");
       const owner = path.match(/^\/owner\/(0x[0-9a-fA-F]{40})$/);
       if (owner && ADDR.test(owner[1])) return send(res, 200, ownerPage(owner[1]), "text/html; charset=utf-8");
+      const agentName = path.match(/^\/agent\/([a-zA-Z0-9-]{1,63}(?:\.[a-zA-Z0-9-]{1,63}){1,4})$/);
+      if (agentName && agentName[1].toLowerCase().endsWith(".eth")) return send(res, 200, agentPage(agentName[1].toLowerCase()), "text/html; charset=utf-8");
 
       // Bloxchain: the agent's account. The human signs its setup in the browser; this server (its relay) submits.
       if (path === "/api/blox/info") return sendJson(res, 200, blox.info());
@@ -125,6 +133,44 @@ if (!argv.includes("--http")) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
         }
       }
+      // ENS: <label>.<parent> for an agent, published by the relay once the Allowance's owner signs for it.
+      if (path === "/api/ens/info") return sendJson(res, 200, { enabled: ens.enabled, parent: ens.parent, resolver: ens.resolver });
+      const ensName = path.match(/^\/api\/ens\/name\/(0x[0-9a-fA-F]{40})$/);
+      if (ensName) return sendJson(res, 200, { name: (await ens.nameOf(ensName[1] as `0x${string}`).catch(() => undefined)) ?? null });
+      const ensCheck = path.match(/^\/api\/ens\/check\/([^/]{1,64})$/);
+      if (ensCheck) {
+        try {
+          const label = ens.normalizeLabel(decodeURIComponent(ensCheck[1]));
+          const at = await ens.addressOf(label);
+          return sendJson(res, 200, { label, name: `${label}.${ens.parent}`, available: !at, address: at ?? null });
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message });
+        }
+      }
+      if (path === "/api/ens/publish") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "POST" });
+        if (limited(`ens:${ipOf(req)}`, 30)) return sendJson(res, 429, { error: "slow down" });
+        const b = JSON.parse((await readBody(req)) || "{}");
+        try {
+          if (!ADDR.test(b.account ?? "") || !ADDR.test(b.allowance ?? "") || typeof b.label !== "string" || typeof b.signature !== "string" || typeof b.issued !== "number")
+            return sendJson(res, 400, { error: "account, allowance, label, issued and signature required" });
+          const label = ens.normalizeLabel(b.label);
+          const account = toAddr(b.account), allowance = toAddr(b.allowance);
+          if (Math.abs(Date.now() / 1000 - b.issued) > 900) return sendJson(res, 400, { error: "signature too old; sign again" });
+          const registered = await pubc.readContract({ address: deployments.allowanceFactory as `0x${string}`, abi: allowanceFactoryAbi, functionName: "allowanceOfAgent", args: [account] });
+          if (toAddr(registered) !== allowance) return sendJson(res, 400, { error: "that account isn't the agent of that Allowance" });
+          const owner = (await pubc.readContract({ address: allowance, abi: allowanceAbi, functionName: "owner" })) as `0x${string}`;
+          const message = ensMessage(`${label}.${ens.parent}`, account, allowance, b.issued);
+          if (!(await verifyMessage({ address: owner, message, signature: b.signature })))
+            return sendJson(res, 403, { error: "the signature must come from the Allowance's owner " + owner });
+          const at = await ens.addressOf(label);
+          if (at && toAddr(at) !== account) return sendJson(res, 409, { error: `${label}.${ens.parent} is taken` });
+          return sendJson(res, 200, await ens.publish({ label, account, allowance, owner }));
+        } catch (e) {
+          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
+        }
+      }
+
       // The owner dashboard: current payees and swap tokens (from events), and the agent's extra allowed calls.
       const alists = path.match(/^\/api\/allowance\/(0x[0-9a-fA-F]{40})\/lists$/);
       if (alists) {
@@ -205,3 +251,7 @@ if (!argv.includes("--http")) {
     console.error(`allowance hosted on :${port} (${base}), bloxchain broadcaster ${blox.broadcaster}${legacy ? `, legacy agent ${legacy.agent}` : ""}`),
   );
 }
+
+/** What the owner signs (personal_sign) to name their agent. The page builds the same text. */
+export const ensMessage = (name: string, account: string, allowance: string, issued: number) =>
+  `Publish the ENS name ${name} for my Allowance agent.\nAgent account: ${account}\nAllowance: ${allowance}\nIssued: ${issued}`;

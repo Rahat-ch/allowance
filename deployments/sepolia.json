@@ -22,5 +22,13 @@
     "demoAgentKey": "0x4Bf7A32Ff48E86b230597624e2E61FDFfCb05722",
     "demoAgentAccount": "0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA",
     "demoAllowance": "0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC"
+  },
+  "ens": {
+    "parent": "agentallowance.eth",
+    "resolver": "0x74f21d2C18185168711259c84ac69e95E9f3413F",
+    "owner": "0x3671e83f90f04a6a02491E30757c4134D1eb12EE",
+    "universalResolver": "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe",
+    "registrar": "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3",
+    "resolverBlock": 12280599
   }
 }

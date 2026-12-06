@@ -4,6 +4,7 @@ import { allowanceAbi, allowanceFactoryAbi, mockUSDCAbi, deployments } from "@al
 
 const VIEM = "https://esm.sh/viem@2.58.10";
 const DEMO_PAYEE = "0xC5c3c0A59BaA85B93469ddB764b1686667E7e2F3";
+const EXAMPLE_NAME = `demo.${(deployments as any).ens?.parent ?? "agentallowance.eth"}`;
 
 
 const page = (title: string, body: string, script = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -28,6 +29,9 @@ ${WORKS_WITH_HTML}
 <p class="muted">Copy this and send it to your agent: Claude Code, Codex, Grok, ChatGPT, or anything that can read a URL.</p>
 <div class="box copy"><pre class="mono" id="p">${prompt}</pre><button id="c">Copy</button></div>
 <p class="muted">Your agent sets itself up and sends you one link. Open it, connect a wallet, confirm your limits. That's it.</p>
+<h2>Look up an agent</h2>
+<p class="muted">Every agent can have an ENS name. Look one up to see, live from Sepolia, what it is allowed to do.</p>
+<form class="box row" id="lk" style="flex-wrap:nowrap"><input id="lkn" placeholder="${EXAMPLE_NAME}" value="${EXAMPLE_NAME}"><button>Look up</button></form>
 <h2>How it works</h2>
 <div class="grid">
 <div class="box step"><b>01</b>Your agent creates a key on this server. You give it a Bloxchain account where that key can only sign spends and swaps.</div>
@@ -35,7 +39,7 @@ ${WORKS_WITH_HTML}
 <div class="box step"><b>03</b>Small spends and Uniswap swaps go through instantly. Bigger ones wait for your tap.</div>
 <div class="box step"><b>04</b>Any other transaction the agent signs is refused onchain. Pause or revoke it any time.</div>
 </div>`,
-    `document.getElementById('c').onclick=async e=>{await navigator.clipboard.writeText(document.getElementById('p').textContent);e.target.textContent='Copied';setTimeout(()=>e.target.textContent='Copy',1500)}`,
+    `document.getElementById('lk').onsubmit=e=>{e.preventDefault();const n=document.getElementById('lkn').value.trim();if(n)location.href='/agent/'+encodeURIComponent(n)};document.getElementById('c').onclick=async e=>{await navigator.clipboard.writeText(document.getElementById('p').textContent);e.target.textContent='Copied';setTimeout(()=>e.target.textContent='Copy',1500)}`,
   );
 }
 
@@ -101,7 +105,7 @@ When they say they're done, call \`allowance_get_budget\` again.
 
 ## 4. Tell your human what you can do
 
-Once claimed, summarize your budget in plain words: what you can spend without asking, the hard ceiling, the daily cap, who you can pay, and what you can swap into. Then offer examples, such as:
+Once claimed, check \`ens_name\` in your budget: if your user named you, introduce yourself by that name (e.g. \`grok.agentallowance.eth\`) and share your \`profile_url\`, where anyone can check your limits live. Then summarize your budget in plain words: what you can spend without asking, the hard ceiling, the daily cap, who you can pay, and what you can swap into. Then offer examples, such as:
 
 - "Pay the coffee shop 3 USDC" (paid instantly if it's under the auto limit)
 - "Swap 2 USDC into WETH on Uniswap" (get a quote first with \`allowance_quote_swap\`)
@@ -135,7 +139,7 @@ Use a short, unique \`request_id\` per purchase (e.g. \`coffee-2026-12-05-1\`) a
 }
 
 const shared = `
-import { createPublicClient, createWalletClient, custom, http, parseUnits, parseEther, formatUnits, formatEther, getAddress, hexToString } from '${VIEM}';
+import { createPublicClient, createWalletClient, custom, http, parseUnits, parseEther, formatUnits, formatEther, getAddress, hexToString, stringToHex } from '${VIEM}';
 import { sepolia } from '${VIEM}/chains';
 const ABI = await (await fetch('/abi.json')).json();
 const D = ABI.deployments;
@@ -189,6 +193,21 @@ async function configureBlox(account, allowance, key, step) {
     if (s.status !== 'completed') throw new Error('Setup step failed ' + tx(s.tx) + '. Press the button again to resume.');
   }
 }
+/** The Allowance owner signs (free) and our relay publishes <label>.<parent> for the agent's account. */
+async function nameAgent(account, allowance, label) {
+  const info = await api('/api/ens/info');
+  const w = await wallet();
+  const issued = Math.floor(Date.now() / 1000);
+  const name = label + '.' + info.parent;
+  const message = 'Publish the ENS name ' + name + ' for my Allowance agent.\\nAgent account: ' + getAddress(account) + '\\nAllowance: ' + getAddress(allowance) + '\\nIssued: ' + issued;
+  const signature = await window.ethereum.request({ method: 'personal_sign', params: [stringToHex(message), w.account.address] });
+  return api('/api/ens/publish', { account, allowance, label, issued, signature });
+}
+async function checkName(raw) {
+  const v = raw.trim().toLowerCase();
+  if (!v) return { empty: true };
+  return api('/api/ens/check/' + encodeURIComponent(v)).catch(e => ({ error: e.message }));
+}
 const label = id => { try { const s = hexToString(id).replace(/\\0+$/, ''); return /^[\\x20-\\x7e]+$/.test(s) ? s : id.slice(0,10)+'…'; } catch { return id.slice(0,10)+'…'; } };
 `;
 
@@ -207,14 +226,16 @@ export function claimPage(agent: string) {
 <div><label>Test USDC to put in</label><input id="fund" value="200"></div>
 </div>
 <p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" >${DEMO_PAYEE}</textarea></p>
+<p><label>Agent name (ENS, optional)</label><span class="row" style="flex-wrap:nowrap"><input id="ename" placeholder="grok" style="max-width:220px"><span class="mono muted" id="eparent">.agentallowance.eth</span></span><span class="muted" id="echeck" style="display:block;margin-top:6px;font-size:13px">A public name for your agent on Sepolia ENS. It resolves to the agent's account and points to its MCP endpoint and its Allowance.</span></p>
 <p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
 <div class="box" style="margin:14px 0"><b>Guarded by Bloxchain</b><br><span class="muted">Your agent gets its own Bloxchain smart account, owned by you. Its key can sign exactly two kinds of transaction there: <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs (moving tokens, calling another contract, withdrawing) is refused onchain before anything runs. Our relay pays the agent's gas, so its key holds nothing. Setup: two transactions, then two free signatures (listed below).</span></div>
-<p style="margin:16px 0 0"><b>What your wallet will ask for</b> <span class="muted">· 4 prompts, in this order</span></p>
+<p style="margin:16px 0 0"><b>What your wallet will ask for</b> <span class="muted">· 4 prompts in this order, plus 1 if you name your agent</span></p>
 <ol class="steps" id="steps">
 <li data-s="mint"><b>1</b><div><strong>Transaction: create your agent's Bloxchain account</strong><br><span>A smart account you own. Your agent will act only through it. Small Sepolia gas.</span></div></li>
 <li data-s="create"><b>2</b><div><strong>Transaction: create the Allowance</strong><br><span>The budget contract with the limits above, funded with the test USDC. Only that account can spend from it. Small Sepolia gas.</span></div></li>
 <li data-s="guard"><b>3</b><div><strong>Signature: lock the account to this Allowance</strong><br><span>Registers <code>spend</code> and <code>swap</code> as the only functions the account may call, and only on this Allowance. Free.</span></div></li>
 <li data-s="role"><b>4</b><div><strong>Signature: give your agent's key exactly those two</strong><br><span>Lets the agent's key sign spend and swap, and our relay pay the gas. Nothing else. Free.</span></div></li>
+<li data-s="ens"><b>5</b><div><strong>Signature: publish its ENS name (if you picked one)</strong><br><span>A plain message saying which name to give which agent. Our relay writes the ENS records. Free.</span></div></li>
 </ol>
 <div class="row"><button id="go">Connect wallet &amp; start</button><span id="status" class="muted"></span></div>
 </div>`,
@@ -224,10 +245,17 @@ const key = getAddress('${agent}');
 const st = await api('/api/agent/' + key).catch(() => ({}));
 if (st.allowance && st.ready) { say('This agent is already set up. <a href="/owner/' + st.allowance + '">Open the owner dashboard</a>.', 'ok'); $('go').disabled = true; }
 const store = 'claim:' + key;
+api('/api/ens/info').then(i => { if (i.parent) $('eparent').textContent = '.' + i.parent; }).catch(() => {});
+let ecT;
+$('ename').oninput = () => { clearTimeout(ecT); ecT = setTimeout(async () => {
+  const c = await checkName($('ename').value);
+  $('echeck').innerHTML = c.empty ? 'A public name for your agent on Sepolia ENS.' : c.error ? '<span class="err">' + c.error + '</span>' : c.available ? '<span class="ok">' + c.name + ' is free</span>' : '<span class="err">' + c.name + ' is taken</span>';
+}, 350); };
 const CLAIM = {
   mint: ['Create your agent\\'s Bloxchain account', 'Your wallet shows a transaction to the Bloxchain factory (<code>cloneBlox</code>). It creates a smart account owned by you, with our relay allowed to submit transactions for it. You can recover it with your wallet.', 'Transaction · small Sepolia gas'],
   create: ['Create the Allowance', 'Your wallet shows a transaction to the Allowance factory (<code>createFor</code>). It deploys your agent\\'s budget contract with the limits you set, funds it with test USDC, and names the account from step 1 as the only spender. You stay the owner.', 'Transaction · small Sepolia gas'],
   guard: ['Lock the account to this Allowance', 'Your wallet shows a typed-data signature for your Bloxchain account. It registers <code>spend</code> and <code>swap</code> as the only functions the account may call, and whitelists this Allowance as their only target. Our relay submits it.', 'Signature · free, no gas'],
+  ens: ['Publish your agent\\'s ENS name', 'Your wallet shows a plain message to sign (personal_sign), naming the agent account and its Allowance. It proves you own the Allowance; our relay then writes the name and its records on ENS. No transaction, nothing to approve.', 'Signature · free, no gas'],
   role: ['Give your agent\\'s key exactly those two', 'Your wallet shows a second typed-data signature. It creates the ALLOWANCE_AGENT role, puts your agent\\'s key in it, and lets that key sign only spend and swap (and our relay pay the gas). Anything else the key signs is refused onchain.', 'Signature · free, no gas'],
 };
 $('go').onclick = async () => {
@@ -237,10 +265,10 @@ $('go').onclick = async () => {
     const me = w.account.address;
     const u = v => parseUnits(String(v), 6);
     const step = k => {
-      const order = ['mint', 'create', 'guard', 'role'], i = order.indexOf(k);
+      const order = ['mint', 'create', 'guard', 'role', 'ens'], i = order.indexOf(k), n = $('ename').value.trim() ? 5 : 4;
       document.querySelectorAll('#steps li').forEach(li => { const j = order.indexOf(li.dataset.s); li.className = j < i ? 'done' : j === i ? 'active' : ''; });
-      toast('Step ' + (i + 1) + ' of 4 · check your wallet', CLAIM[k][0], CLAIM[k][1], CLAIM[k][2]);
-      say('Step ' + (i + 1) + ' of 4: ' + CLAIM[k][0] + '. Confirm in your wallet…');
+      toast('Step ' + (i + 1) + ' of ' + n + ' · check your wallet', CLAIM[k][0], CLAIM[k][1], CLAIM[k][2]);
+      say('Step ' + (i + 1) + ' of ' + n + ': ' + CLAIM[k][0] + '. Confirm in your wallet…');
     };
     // Resume a claim that stopped half way (same wallet), instead of minting a second account.
     let saved = JSON.parse(localStorage.getItem(store) || 'null');
@@ -268,10 +296,21 @@ $('go').onclick = async () => {
       a = await pub.readContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'allowanceOfAgent', args: [account] });
     }
     await configureBlox(account, a, key, step);
+    let named = '';
+    if ($('ename').value.trim()) {
+      try {
+        const c = await checkName($('ename').value);
+        if (c.error) throw new Error(c.error);
+        step('ens');
+        say('Step 5 of 5: sign the message to publish ' + c.name + '…');
+        const r = await nameAgent(account, a, c.label);
+        named = ' Its ENS name: <a href="/agent/' + r.name + '">' + r.name + '</a>.';
+      } catch (e) { named = ' <span class="err">The name was not published (' + (e.shortMessage || e.message) + '). You can name it from the dashboard.</span>'; }
+    }
     localStorage.removeItem(store);
     toast();
     document.querySelectorAll('#steps li').forEach(li => li.className = 'done');
-    say('Done. Your agent acts through Bloxchain account ' + account.slice(0,10) + '…, which only lets it spend and swap. Tell your agent you\\'re set up. Your dashboard: <a href="/owner/' + a + '">approve requests, pause, withdraw</a>.' + (hash ? ' ' + tx(hash) : ''), 'ok');
+    say('Done. Your agent acts through Bloxchain account ' + account.slice(0,10) + '…, which only lets it spend and swap. Tell your agent you\\'re set up. Your dashboard: <a href="/owner/' + a + '">approve requests, pause, withdraw</a>.' + named + (hash ? ' ' + tx(hash) : ''), 'ok');
   } catch (e) { toast(); say(e.shortMessage || e.message, 'err'); $('go').disabled = false; }
 };`,
   );
@@ -284,6 +323,8 @@ export function ownerPage(allowance: string) {
 <p class="muted mono">${allowance} · <a target="_blank" href="https://sepolia.etherscan.io/address/${allowance}">etherscan</a></p>
 <div class="kv" id="kv"></div>
 <div class="box" id="gov" style="margin-top:16px"></div>
+<div class="box" id="ensBox" style="margin-top:12px"><b>ENS name</b> <span class="muted" id="ensNow">Loading…</span>
+<div class="grid" style="margin-top:10px"><div><label>Name your agent</label><span class="row" style="flex-wrap:nowrap"><input id="ensIn" placeholder="grok"><span class="mono muted" id="ensParent"></span></span></div><div><label>&nbsp;</label><button class="ghost" id="ensGo">Publish name</button></div></div></div>
 <h2>Waiting for you</h2><div class="box"><table><thead><tr><th>Request</th><th>Type</th><th>Amount</th><th>To</th><th></th></tr></thead><tbody id="pending"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div>
 <h2>Limits</h2><div class="box"><div class="grid">
 <div><label>Auto-approve up to (USDC)</label><input id="e_auto"></div>
@@ -319,6 +360,7 @@ async function load() {
     .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('');
   if (!filled) { filled = true; $('e_auto').value = f(p.autoLimit); $('e_ceil').value = f(p.hardCeiling); $('e_daily').value = f(p.dailyCap); $('e_vel').value = String(p.velocityLimit); }
   const link = a => '<a target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…</a>';
+  loadEns(agent).catch(e => console.log('ens', e));
   if ((await api('/api/blox/account/' + agent)).isAccount) {
     const r = await api('/api/blox/ready/' + agent + '/' + A.address).catch(() => ({ ready: false }));
     account = r.ready ? agent : null;
@@ -350,6 +392,28 @@ async function tokenInfo(t) {
 }
 const addr = a => '<a class="mono" target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…'+a.slice(-4)+'</a>';
 let account = null, filled = false;
+
+let ensLoaded = false;
+async function loadEns(agent) {
+  if (ensLoaded) return; ensLoaded = true;
+  const info = await api('/api/ens/info');
+  if (!info.enabled) { $('ensBox').style.display = 'none'; return; }
+  $('ensParent').textContent = '.' + info.parent;
+  const { name } = await api('/api/ens/name/' + agent);
+  $('ensNow').innerHTML = name ? '· <a href="/agent/' + name + '">' + name + '</a> resolves to your agent\\'s account on Sepolia ENS. Rename below.' : '· none yet. A name makes your agent findable: it resolves to the account and points to its MCP endpoint and this Allowance.';
+  $('ensGo').onclick = async () => {
+    try {
+      const c = await checkName($('ensIn').value);
+      if (c.empty) return say('Type a name.', 'err');
+      if (c.error) throw new Error(c.error);
+      if (!c.available && c.address.toLowerCase() !== agent.toLowerCase()) throw new Error(c.name + ' is taken');
+      toast('Check your wallet · free signature', 'Publish ' + c.name, 'Your wallet shows a plain message naming this agent account and its Allowance. It proves you own the Allowance; our relay then writes the ENS records.', 'Signature · free, no gas');
+      const r = await nameAgent(agent, A.address, c.label).finally(() => toast());
+      say('Published <a href="/agent/' + r.name + '">' + r.name + '</a>. ' + tx(r.tx), 'ok');
+      ensLoaded = false; loadEns(agent);
+    } catch (e) { toast(); say(e.shortMessage || e.message, 'err'); }
+  };
+}
 
 async function loadLists() {
   const l = await api('/api/allowance/' + A.address + '/lists');
@@ -436,6 +500,62 @@ $('wgo').onclick = async () => {
 };
 const safeLoad = () => load().catch(e => say('Could not load: ' + (e.shortMessage || e.message), 'err'));
 safeLoad(); setInterval(safeLoad, 15000);`,
+  );
+}
+
+/** Public agent profile: resolves the ENS name live in the browser (Universal Resolver), then reads the chain. */
+export function agentPage(name: string) {
+  return page(
+    name + " · Allowance agent",
+    `<div style="margin-bottom:18px"><a href="/" style="text-decoration:none;color:inherit">${WORDMARK_SVG}</a></div><div class="tag">Agent profile · ENS</div><h1 class="mono" style="font-size:30px;word-break:break-all">${name}</h1>
+<p class="muted" id="how">Resolving through the ENS Universal Resolver on Sepolia…</p>
+<div class="box" id="verify"></div>
+<div id="details"><div class="kv" id="kv" style="margin-top:16px"></div>
+<h2>ENS records</h2><div class="box"><table><tbody id="recs"><tr><td class="muted">Loading…</td></tr></tbody></table></div>
+<h2>Who it can pay</h2><div class="box"><table><tbody id="payees"><tr><td class="muted">Loading…</td></tr></tbody></table></div>
+<h2>What it can swap into</h2><div class="box"><table><tbody id="pools"><tr><td class="muted">Loading…</td></tr></tbody></table></div>
+<h2>What its key may sign (Bloxchain)</h2><div class="box"><table><tbody id="calls"><tr><td class="muted">Loading…</td></tr></tbody></table><p class="muted" style="margin-bottom:0">Anything else the agent's key signs is refused onchain by its account.</p></div></div>
+<p><span id="status" class="muted"></span></p>`,
+    shared +
+      `
+import { normalize } from '${VIEM}/ens';
+const NAME = '${name}';
+const KEYS = ['agent-context', 'agent-endpoint[mcp]', 'agent-endpoint[web]', 'allowance', 'url', 'description'];
+const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const addr = a => '<a class="mono" target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…'+a.slice(-4)+'</a>';
+const f = v => formatUnits(v, 6);
+try {
+  const n = normalize(NAME);
+  const [account, ...texts] = await Promise.all([pub.getEnsAddress({ name: n }), ...KEYS.map(k => pub.getEnsText({ name: n, key: k }).catch(() => null))]);
+  if (!account) { $('how').innerHTML = '<span class="err">' + esc(NAME) + ' does not resolve on Sepolia ENS.</span>'; $('verify').style.display = 'none'; $('details').style.display = 'none'; throw 0; }
+  const rec = Object.fromEntries(KEYS.map((k, i) => [k, texts[i]]));
+  $('how').innerHTML = 'Resolved live just now through the ENS Universal Resolver on Sepolia · <a target="_blank" href="https://sepolia.app.ens.domains/' + esc(n) + '">open in the ENS app</a>';
+  $('recs').innerHTML = '<tr><td class="mono">addr (ETH)</td><td>' + addr(account) + ' <span class="muted">the agent\\'s Bloxchain account</span></td></tr>' + KEYS.filter(k => rec[k]).map(k => '<tr><td class="mono" style="white-space:nowrap;vertical-align:top">' + k + '</td><td style="white-space:pre-wrap;word-break:break-word">' + (/^https?:/.test(rec[k]) ? '<a target="_blank" href="' + esc(rec[k]) + '">' + esc(rec[k]) + '</a>' : esc(rec[k])) + '</td></tr>').join('');
+  const al = rec.allowance && /^0x[0-9a-fA-F]{40}$/.test(rec.allowance) ? getAddress(rec.allowance) : null;
+  if (!al) { $('verify').innerHTML = '<span class="pend">No allowance record: this name does not point to an Allowance.</span>'; throw 0; }
+  const A = { address: al, abi: ABI.allowance };
+  const read = (fn, args=[]) => pub.readContract({ ...A, functionName: fn, args });
+  const [policy, agent, owner, paused, revoked, expiry, available, bal, registered, open] = await Promise.all([
+    read('policy'), read('agent'), read('owner'), read('paused'), read('revoked'), read('agentExpiry'), read('available'),
+    pub.readContract({ address: D.mockUSDC, abi: ABI.usdc, functionName: 'balanceOf', args: [al] }),
+    pub.readContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'allowanceOfAgent', args: [account] }), read('openRequests')]);
+  const ok = getAddress(agent) === getAddress(account) && getAddress(registered) === al;
+  $('verify').innerHTML = ok
+    ? '<b class="ok">Verified onchain</b> <span class="muted">· the name resolves to ' + addr(account) + ', which is the only address allowed to spend from Allowance ' + addr(al) + ' (created by the Allowance factory). Owner: ' + addr(owner) + '.</span>'
+    : '<b class="err">Mismatch</b> <span class="muted">· the Allowance in the records does not list this address as its agent. Do not trust this name.</span>';
+  const p = Array.isArray(policy) ? { dailyCap: policy[0], autoLimit: policy[1], hardCeiling: policy[2], velocityLimit: policy[3] } : policy;
+  const status = revoked ? '<b class="err">revoked</b>' : paused ? '<b class="pend">paused</b>' : Date.now()/1000 > Number(expiry) ? '<b class="pend">expired</b>' : '<b class="ok">active</b>';
+  $('kv').innerHTML = [['Status', status], ['Spends alone up to', f(p.autoLimit) + ' USDC'], ['Hard ceiling', f(p.hardCeiling) + ' USDC'], ['Daily cap', f(p.dailyCap) + ' USDC'], ['Left today', f(available)], ['Spends per hour', String(p.velocityLimit)], ['Balance', f(bal) + ' mUSDC'], ['Waiting for owner', String(open.length)], ['Access until', new Date(Number(expiry)*1000).toLocaleDateString()]]
+    .map(([k,v]) => '<div><span>'+k+'</span><strong>'+v+'</strong></div>').join('');
+  const l = await api('/api/allowance/' + al + '/lists');
+  const names = await Promise.all(l.payees.map(a => pub.getEnsName({ address: a }).catch(() => null)));
+  $('payees').innerHTML = l.payees.map((a, i) => '<tr><td>' + (names[i] ? '<b>' + esc(names[i]) + '</b> ' : '') + addr(a) + '</td></tr>').join('') || '<tr><td class="muted">Nobody: it can only swap.</td></tr>';
+  const erc20 = [{ type:'function', name:'symbol', stateMutability:'view', inputs:[], outputs:[{type:'string'}] }];
+  const syms = await Promise.all(l.swap_tokens.map(t => pub.readContract({ address: t.token, abi: erc20, functionName: 'symbol' }).catch(() => '?')));
+  $('pools').innerHTML = l.swap_tokens.map((t, i) => '<tr><td>' + esc(syms[i]) + ' ' + addr(t.token) + '</td><td class="muted">Uniswap v4 · price floor enforced by the contract</td></tr>').join('') || '<tr><td class="muted">Nothing.</td></tr>';
+  const { calls } = await api('/api/blox/permissions/' + account);
+  $('calls').innerHTML = calls.flatMap(c => c.targets.map(t => '<tr><td class="mono">' + esc(c.fn) + '</td><td>' + addr(t) + (c.builtin ? ' <span class="muted">its Allowance</span>' : ' <span class="muted">added by the owner</span>') + '</td></tr>')).join('') || '<tr><td class="muted">This agent calls its Allowance with its own key (set up before Bloxchain accounts).</td></tr>';
+} catch (e) { if (e) say(e.shortMessage || e.message, 'err'); }`,
   );
 }
 

@@ -11,10 +11,11 @@ import { createAllowanceClient, allowanceFactoryAbi, deployments, type Allowance
 import type { ToolContext } from "./server.ts";
 import type { Blox } from "./blox.ts";
 import type { Lists } from "./lists.ts";
+import type { Ens } from "./ens.ts";
 
 const TOKEN_RE = /^alw_[0-9a-f]{48}$/;
 
-export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string; blox: Blox; lists: Lists }) {
+export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string; blox: Blox; lists: Lists; ens: Ens }) {
   const rpcUrl = opts.rpcUrl ?? "https://ethereum-sepolia-rpc.publicnode.com";
   const pub = createPublicClient({ chain: sepolia, transport: http(rpcUrl) });
   const factory = deployments.allowanceFactory as Address;
@@ -87,8 +88,14 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
       ...urls(key.address, client.address),
       call: governed ? (target, data) => opts.blox.agentCall(client.agent as Address, key, target, data) : undefined,
       lists: async () => {
-        const [l, calls] = await Promise.all([opts.lists.get(client.address), governed ? opts.blox.permissions(client.agent as Address) : undefined]);
+        const [l, calls, name] = await Promise.all([
+          opts.lists.get(client.address),
+          governed ? opts.blox.permissions(client.agent as Address) : undefined,
+          opts.ens.nameOf(client.agent as Address).catch(() => undefined),
+        ]);
         return {
+          ens_name: name ?? null,
+          ...(name ? { profile_url: `${opts.publicUrl}/agent/${name}` } : { ens_hint: "No ENS name yet: your human can name you from the owner dashboard." }),
           payees: l.payees,
           swap_tokens: l.swap_tokens.map((p) => p.token),
           ...(calls ? { allowed_calls: calls.filter((c) => !c.builtin).map((c) => ({ function: c.fn, targets: c.targets })) } : {}),

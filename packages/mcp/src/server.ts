@@ -9,6 +9,7 @@ export const INSTRUCTIONS = `Allowance gives you a budget you can spend onchain 
 - Spends above it return "pending": the owner must approve at the approve_url. Tell your human and check back with allowance_get_request. Never resubmit with a new request_id or split the amount to get around it.
 - "blocked" means the contract refused (over the Hard Ceiling, over the Daily Cap, unknown payee, paused...). Explain the "message" to your human and do not try to work around it.
 - Always pass a request_id you'll reuse if you retry the same purchase: a retry with the same id never pays twice.
+- If allowance_get_budget returns an ens_name, that's your public name on ENS: use it to introduce yourself, and share profile_url so people can check your limits.
 - You act through a Bloxchain account your human owns. Your key can only sign spend and swap on your Allowance, plus any contract calls your human allowed (allowed_calls in allowance_get_budget); any other transaction is refused onchain. Use allowance_call_contract for those allowed calls, or to show your human the guardrails hold; don't use it to try to get around the rules.`;
 
 /** What a tool call runs against: a claimed Allowance, or a fresh agent whose human hasn't claimed it yet. */

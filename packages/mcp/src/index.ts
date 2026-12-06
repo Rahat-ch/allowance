@@ -27,8 +27,8 @@ if (!argv.includes("--http")) {
   if (!secret || secret.length < 16) throw new Error("ALLOWANCE_SERVER_SECRET (>=16 chars) is required for --http");
   const port = Number(argv[argv.indexOf("--port") + 1]) || Number(process.env.PORT) || 8787;
   const base = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, "");
-  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL });
   const blox = createBlox({ secret, rpcUrl: process.env.ALLOWANCE_RPC_URL });
+  const hosted = createHosted({ secret, publicUrl: base, rpcUrl: process.env.ALLOWANCE_RPC_URL, blox });
 
   // Optional legacy single-agent mode (the first Grok demo).
   const legacyToken = process.env.ALLOWANCE_MCP_TOKEN;
@@ -97,22 +97,23 @@ if (!argv.includes("--http")) {
       const owner = path.match(/^\/owner\/(0x[0-9a-fA-F]{40})$/);
       if (owner && ADDR.test(owner[1])) return send(res, 200, ownerPage(owner[1]), "text/html; charset=utf-8");
 
-      // Bloxchain governance: the browser wallet signs, this server (the account's broadcaster) submits.
+      // Bloxchain: the agent's account. The human signs its setup in the browser; this server (its relay) submits.
       if (path === "/api/blox/info") return sendJson(res, 200, blox.info());
       const bacct = path.match(/^\/api\/blox\/account\/(0x[0-9a-fA-F]{40})$/);
       if (bacct) return sendJson(res, 200, { isAccount: await blox.isAccount(bacct[1] as `0x${string}`) });
-      const bpend = path.match(/^\/api\/blox\/timelocks\/(0x[0-9a-fA-F]{40})$/);
-      if (bpend) {
-        try {
-          return sendJson(res, 200, await blox.pendingTimelocks(bpend[1] as `0x${string}`));
-        } catch (e) {
-          return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
-        }
+      const bagent = path.match(/^\/api\/agent\/(0x[0-9a-fA-F]{40})$/);
+      if (bagent) {
+        const key = bagent[1] as `0x${string}`;
+        const direct = await hosted.allowanceOf(key);
+        if (direct) return sendJson(res, 200, { allowance: direct, account: null, ready: true });
+        const found = await blox.findByKey(key);
+        return sendJson(res, 200, found ? { ...found, ready: (await blox.readiness(found.account, found.allowance, key)).ready } : { allowance: null });
       }
       const bready = path.match(/^\/api\/blox\/ready\/(0x[0-9a-fA-F]{40})\/(0x[0-9a-fA-F]{40})$/);
       if (bready) {
         try {
-          return sendJson(res, 200, await blox.readiness(bready[1] as `0x${string}`, bready[2] as `0x${string}`));
+          const key = url.searchParams.get("key");
+          return sendJson(res, 200, await blox.readiness(bready[1] as `0x${string}`, bready[2] as `0x${string}`, key && ADDR.test(key) ? (key as `0x${string}`) : undefined));
         } catch (e) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
         }
@@ -123,14 +124,9 @@ if (!argv.includes("--http")) {
         const b = JSON.parse((await readBody(req)) || "{}");
         try {
           if (path === "/api/blox/submit") return sendJson(res, 200, await blox.submit(String(b.id), b.signature));
-          if (!ADDR.test(b.account ?? "")) return sendJson(res, 400, { error: "account required" });
-          if (!(await blox.isAccount(b.account))) return sendJson(res, 400, { error: "not a Bloxchain account" });
+          if (!ADDR.test(b.account ?? "") || !ADDR.test(b.allowance ?? "") || !ADDR.test(b.key ?? "")) return sendJson(res, 400, { error: "account, allowance and key required" });
           if (limited(`blox-acct:${String(b.account).toLowerCase()}`, 30)) return sendJson(res, 429, { error: "too many requests for this account" });
-          if (!ADDR.test(b.allowance ?? "")) return sendJson(res, 400, { error: "allowance required" });
-          if (b.kind === "setup") return sendJson(res, 200, await blox.prepareSetup(b.account, b.allowance));
-          if (b.kind === "call") return sendJson(res, 200, await blox.prepareCall(b.account, b.allowance, String(b.fn), b.request_id));
-          if (b.kind === "timelock") return sendJson(res, 200, await blox.timelockTx(b.account, b.allowance, b.op, { fn: b.fn, args: b.args, txId: b.txId }));
-          return sendJson(res, 400, { error: "kind must be setup, call or timelock" });
+          return sendJson(res, 200, await blox.prepareSetup(b.account, b.allowance, b.key));
         } catch (e) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });
         }

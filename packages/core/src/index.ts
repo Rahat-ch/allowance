@@ -7,6 +7,7 @@ import {
   ContractFunctionRevertedError,
   createPublicClient,
   createWalletClient,
+  encodeFunctionData,
   formatUnits,
   getAddress,
   http,
@@ -90,6 +91,11 @@ export interface AllowanceConfig {
   chain?: "sepolia" | "anvil";
   /** RPC used for ENS resolution (Sepolia ENS). Defaults to rpcUrl when on Sepolia. */
   ensRpcUrl?: string;
+  /**
+   * When the agent acts through a Bloxchain account: the account (the Allowance's `agent`), and how to send a call
+   * through it. Calls are simulated as the account, then handed to `execute` instead of sent from the key.
+   */
+  via?: { account: Address; execute: (data: Hex) => Promise<{ tx: Hex; status: string; error?: string }> };
 }
 
 /** Reads config from env: ALLOWANCE_ADDRESS, ALLOWANCE_AGENT_KEY or ALLOWANCE_AGENT_KEY_FILE, ALLOWANCE_RPC_URL, ALLOWANCE_CHAIN. */
@@ -293,16 +299,31 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
         ...contract,
         functionName,
         args: [rid, ...args] as never,
-        account,
+        account: cfg.via?.account ?? account,
       });
       status = sim.result as number;
       request = sim.request;
     } catch (e) {
       return blocked(e, request_id);
     }
-    const tx = await wallet.writeContract(request);
-    const receipt = await pub.waitForTransactionReceipt({ hash: tx });
-    if (receipt.status !== "success") return blocked(new Error(`transaction ${tx} reverted`), request_id);
+    let tx: Hex;
+    if (cfg.via) {
+      const r = await cfg.via.execute(encodeFunctionData({ abi: allowanceAbi, functionName, args: [rid, ...args] as never }));
+      tx = r.tx;
+      if (r.status !== "completed") {
+        // State moved between the simulation and the send: re-simulate for the reason.
+        try {
+          await pub.simulateContract({ ...contract, functionName, args: [rid, ...args] as never, account: cfg.via.account });
+        } catch (e) {
+          return blocked(e, request_id);
+        }
+        return blocked(new Error(`${r.status} ${tx}`), request_id);
+      }
+    } else {
+      tx = await wallet.writeContract(request);
+      const receipt = await pub.waitForTransactionReceipt({ hash: tx });
+      if (receipt.status !== "success") return blocked(new Error(`transaction ${tx} reverted`), request_id);
+    }
     if (STATUS[status] === "pending") {
       const r = await pub.readContract({ ...contract, functionName: "getRequest", args: [rid] });
       return {
@@ -318,7 +339,8 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
   }
 
   return {
-    agent: account.address,
+    agent: cfg.via?.account ?? account.address,
+    agentKey: account.address,
     address: cfg.address,
     chainId: chain.id,
     resolve,
@@ -337,12 +359,13 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
         pub.readContract({ ...contract, functionName: "revoked" }),
         pub.readContract({ ...contract, functionName: "agentExpiry" }),
         pub.readContract({ address: t.address, abi: erc20Abi, functionName: "balanceOf", args: [cfg.address] }),
-        pub.getBalance({ address: account.address }),
+        cfg.via ? Promise.resolve(0n) : pub.getBalance({ address: account.address }),
       ]);
       const [dailyCap, autoLimit, hardCeiling, velocityLimit] = policy;
       return {
         allowance: cfg.address,
-        agent: account.address,
+        agent: cfg.via?.account ?? account.address,
+        ...(cfg.via ? { agent_key: account.address, guardrail: "Bloxchain account: your key can only sign spend and swap on this Allowance; anything else is refused onchain. Gas is paid by the relay." } : {}),
         token: t.symbol,
         status: revoked ? "revoked" : paused ? "paused" : Date.now() / 1000 >= Number(agentExpiry) ? "expired" : "active",
         agent_expires_at: iso(agentExpiry),
@@ -358,7 +381,7 @@ export function createAllowanceClient(cfg: AllowanceConfig) {
         balance: await fmt(balance),
         held_for_pending: await fmt(held),
         free_to_spend: await fmt(free),
-        agent_gas_eth: formatUnits(gas, 18),
+        ...(cfg.via ? {} : { agent_gas_eth: formatUnits(gas, 18) }),
         rules:
           `Spends up to ${await fmt(autoLimit)} ${t.symbol} execute immediately. Up to ${await fmt(hardCeiling)} wait for owner approval. ` +
           `Above that is always blocked. Only allowlisted payees.`,

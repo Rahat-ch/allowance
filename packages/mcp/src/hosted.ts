@@ -1,17 +1,19 @@
 // Hosted multi-agent mode. The server stores nothing:
 //   - each agent gets a random token (its MCP credential);
 //   - its signing key is keccak256(serverSecret, token), so only this server can sign for it;
-//   - the factory maps agent address -> Allowance onchain (allowanceOfAgent), set when the human claims.
+//   - the agent acts through a Bloxchain account the human owns; the account's agent role holds this key, and the
+//     factory maps account -> Allowance onchain. Older agents (before Bloxchain) are the Allowance's agent directly.
 import { createPublicClient, http, keccak256, concat, toHex, stringToHex, zeroAddress, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 import { randomBytes } from "node:crypto";
 import { createAllowanceClient, allowanceFactoryAbi, deployments, type AllowanceClient } from "@allowance/core";
 import type { ToolContext } from "./server.ts";
+import type { Blox } from "./blox.ts";
 
 const TOKEN_RE = /^alw_[0-9a-f]{48}$/;
 
-export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string }) {
+export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?: string; blox: Blox }) {
   const rpcUrl = opts.rpcUrl ?? "https://ethereum-sepolia-rpc.publicnode.com";
   const pub = createPublicClient({ chain: sepolia, transport: http(rpcUrl) });
   const factory = deployments.allowanceFactory as Address;
@@ -49,16 +51,42 @@ export function createHosted(opts: { secret: string; publicUrl: string; rpcUrl?:
   /** Tool context for a token: claimed (has a client) or not yet. */
   async function context(token: string): Promise<ToolContext> {
     const cached = clients.get(token);
-    if (cached) return { client: cached, agent: cached.agent, ...urls(cached.agent, cached.address) };
-    const agent = agentOf(token);
-    const allowance = await allowanceOf(agent);
-    if (!allowance) return { agent, ...urls(agent) };
-    // Public RPCs are load-balanced: right after a claim, some nodes may not see the new contract yet.
-    if (!(await pub.getCode({ address: allowance }))) return { agent, ...urls(agent), confirming: true };
-    const client = createAllowanceClient({ address: allowance, agentKey: keyFor(token), rpcUrl });
+    if (cached) return ctxFor(token, cached);
+    const key = privateKeyToAccount(keyFor(token));
+    const agent = key.address;
+    // Before Bloxchain, the key itself was the Allowance's agent.
+    const direct = await allowanceOf(agent);
+    let client: AllowanceClient;
+    if (direct) {
+      if (!(await pub.getCode({ address: direct }))) return { agent, ...urls(agent), confirming: true };
+      client = createAllowanceClient({ address: direct, agentKey: keyFor(token), rpcUrl });
+    } else {
+      const found = await opts.blox.findByKey(agent);
+      if (!found) return { agent, ...urls(agent) };
+      // Public RPCs are load-balanced: right after a claim, some nodes may not see the new contract yet.
+      if (!(await pub.getCode({ address: found.allowance }))) return { agent, ...urls(agent), confirming: true };
+      const { account, allowance } = found;
+      client = createAllowanceClient({
+        address: allowance,
+        agentKey: keyFor(token),
+        rpcUrl,
+        via: { account, execute: (data) => opts.blox.agentCall(account, key, allowance, data) },
+      });
+    }
     clients.set(token, client);
-    return { client, agent, ...urls(agent, allowance) };
+    return ctxFor(token, client);
   }
+
+  const ctxFor = (token: string, client: AllowanceClient): ToolContext => {
+    const governed = client.agent !== client.agentKey;
+    const key = privateKeyToAccount(keyFor(token));
+    return {
+      client,
+      agent: client.agent,
+      ...urls(key.address, client.address),
+      call: governed ? (target, data) => opts.blox.agentCall(client.agent as Address, key, target, data) : undefined,
+    };
+  };
 
   return { provision, context, isToken, allowanceOf, factory };
 }

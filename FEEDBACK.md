@@ -28,6 +28,9 @@ Notes from integrating Uniswap v4 into Allowance during ETHGlobal Agentic Market
 4. **Pulling in v4 libraries.** Adding `v4-core` and `v4-periphery` as dependencies brings in a large tree with its own remappings and compiler expectations. For a contract that only needs a handful of types and two interfaces, we vendored minimal interfaces instead (`contracts/src/uniswap/IV4.sol`). A small, versioned "interfaces only" package would make this easier.
 5. **Swap protection for agents.** Agents shouldn't choose their own slippage, so we added an owner-set per-pool price floor (`minOutPerInWad`) that the contract enforces whatever the agent asks for. A documented pattern or hook for "policy-bounded swaps", where a third party sets a minimum price, would be useful for agent builders.
 
+8. **A custom role also needs a grant on the handler.** `_validateMetaTx` checks the signer's permission on both the execution selector and the handler (`requestAndApproveExecution`). The owner has the handler built in, so owner-only examples never show it; a custom role signing through it fails `SignerNotAuthorized` until you add the handler grant (with `handlerForSelectors` from `resolveHandlerForSelectors`).
+9. **No reverse lookup from a wallet to its accounts.** We needed "which account's role holds this agent key". `getWalletRoles` is per account and gated, so we scan our own factory's events and call `hasRole` on each candidate. An indexed event on `ADD_WALLET` (role, wallet) would make this a single log query.
+
 ## Suggestions
 
 - An "agent swap" quickstart: a contract that swaps from a vault with an enforced price floor, plus the matching fork test.
@@ -38,11 +41,12 @@ Notes from integrating Uniswap v4 into Allowance during ETHGlobal Agentic Market
 
 # Bloxchain Developer Feedback
 
-Allowance can be owned by a Bloxchain `BasicAccount` (see the README's Bloxchain governance section). We used `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment.
+Each Allowance agent acts through a Bloxchain `BasicAccount` whose custom role lets the agent's key sign only `spend` and `swap` (see the README's Bloxchain section). An earlier version put the account on the owner's side instead; items 1-7 come from both. We used `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment.
 
 ## What worked well
 
-- The split between owner-signed and broadcaster-submitted meta-transactions maps cleanly onto "human approves, relayer pays gas". Our dashboard approvals are free signatures for the owner.
+- The split between signer and broadcaster maps cleanly onto "the agent signs, a relayer pays gas", so the agent's key never needs ETH.
+- Custom roles with per-function grants and per-function target whitelists are exactly the "this key may sign only these calls on this contract" primitive an agent guardrail needs.
 - `buildTypedData` returns the exact EIP-712 payload, so a browser wallet can sign with plain `eth_signTypedData_v4` and the server never touches the owner's key.
 - Rejections are precise and onchain: an unregistered selector reverts with `ResourceNotFound(selector)`, an off-whitelist target with `TargetNotWhitelisted(target, selector)`.
 - `waitForTransactionAndAssertInner` saved us: without it, a failed setup looked like success.
@@ -58,7 +62,10 @@ Allowance can be owned by a Bloxchain `BasicAccount` (see the README's Bloxchain
 6. **Engine overhead grows with batch size and starves the inner call.** A role batch of 16 grants spent ~12M gas in the engine before the inner call, which then got under 1M and ran out of gas (caught as FAILED). The inner `gasLimit` in the signed meta-tx doesn't help if the outer transaction can't leave that much after the engine's own work. We now send 90M outer gas; it'd help if the SDK computed the outer gas from the inner limit plus the engine's overhead.
 7. **Meta-approve skips the time lock.** Correct by design, but easy to miss: granting `SIGN_META_APPROVE` on a time-locked function silently defeats the lock. We grant only the `EXECUTE_TIME_DELAY_*` actions on those. A warning in the docs (or in `flowReadiness`) would prevent this mistake.
 
+8. **A custom role also needs a grant on the handler.** `_validateMetaTx` checks the signer's permission on both the execution selector and the handler (`requestAndApproveExecution`). The owner has the handler built in, so owner-only examples never show it; a custom role signing through it fails `SignerNotAuthorized` until you add the handler grant (with `handlerForSelectors` from `resolveHandlerForSelectors`).
+9. **No reverse lookup from a wallet to its accounts.** We needed "which account's role holds this agent key". `getWalletRoles` is per account and gated, so we scan our own factory's events and call `hasRole` on each candidate. An indexed event on `ADD_WALLET` (role, wallet) would make this a single log query.
+
 ## Suggestions
 
-- A worked example of "a BasicAccount owns an external contract and may call exactly these functions on it": it's the most common thing a dapp would want, and it took us the longest.
+- A worked example of "a custom role may sign exactly these functions on this one contract, and a relayer submits": it's the natural shape for AI agents, and it took us the longest.
 - A `prepare / sign in browser / submit` helper for wallet-signed, server-broadcast flows.

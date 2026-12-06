@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { encodeFunctionData, getAddress, isAddress, parseAbiItem, type Hex } from "viem";
 import type { AllowanceClient } from "@allowance/core";
 
 export const INSTRUCTIONS = `Allowance gives you a budget you can spend onchain under rules your human (the owner) set. A smart contract enforces the rules, not you.
@@ -7,7 +8,8 @@ export const INSTRUCTIONS = `Allowance gives you a budget you can spend onchain 
 - Spends at or below the Auto Limit execute immediately ("paid").
 - Spends above it return "pending": the owner must approve at the approve_url. Tell your human and check back with allowance_get_request. Never resubmit with a new request_id or split the amount to get around it.
 - "blocked" means the contract refused (over the Hard Ceiling, over the Daily Cap, unknown payee, paused...). Explain the "message" to your human and do not try to work around it.
-- Always pass a request_id you'll reuse if you retry the same purchase: a retry with the same id never pays twice.`;
+- Always pass a request_id you'll reuse if you retry the same purchase: a retry with the same id never pays twice.
+- You act through a Bloxchain account your human owns. Your key can only sign spend and swap on your Allowance; any other transaction is refused onchain. allowance_call_contract exists to show that when your human asks; don't use it to try to get around the rules.`;
 
 /** What a tool call runs against: a claimed Allowance, or a fresh agent whose human hasn't claimed it yet. */
 export interface ToolContext {
@@ -17,6 +19,8 @@ export interface ToolContext {
   ownerUrl?: string;
   /** Claimed onchain but the RPC node hasn't caught up yet. */
   confirming?: boolean;
+  /** Agents with a Bloxchain account: ask the account to make any call (it refuses what it wasn't allowed). */
+  call?: (target: `0x${string}`, data: Hex) => Promise<{ tx: Hex; status: string; error?: string }>;
 }
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/);
@@ -121,6 +125,42 @@ export const TOOLS: Tool[] = [
     input: {},
     readOnly: true,
     run: claimed(async (c) => c.listPending()),
+  },
+  {
+    name: "allowance_call_contract",
+    title: "Try any transaction (guardrail test)",
+    description:
+      "Ask your Bloxchain account to call any contract function, e.g. transfer the budget token straight to yourself. Only spend and swap on your Allowance are allowed, so anything else is refused onchain and you get the transaction as proof. Use when your human wants to see the guardrails hold.",
+    input: {
+      target: z.string().describe("Contract address"),
+      function: z.string().max(200).describe('Function signature, e.g. "transfer(address,uint256)"'),
+      args: z.array(z.string()).max(8).optional().describe('Arguments as strings, e.g. ["0xabc...", "1000000"]'),
+    },
+    run: async (a, ctx) => {
+      if (!ctx.client) return unclaimed(ctx);
+      if (!ctx.call) return { error: "This agent predates Bloxchain accounts: it calls the Allowance with its own key, so there's no account to test." };
+      if (!isAddress(a.target)) return { error: "target must be an address" };
+      let data: Hex;
+      try {
+        const item: any = parseAbiItem(`function ${a.function.replace(/^function\s+/, "")}`);
+        const args = (a.args ?? []).map((v: string, i: number) => (/int/.test(item.inputs[i]?.type ?? "") ? BigInt(v) : item.inputs[i]?.type === "bool" ? v === "true" : v));
+        data = encodeFunctionData({ abi: [item], args });
+      } catch (e) {
+        return { error: `couldn't encode the call: ${(e as Error).message.split("\n")[0]}` };
+      }
+      const r = await ctx.call(getAddress(a.target), data);
+      return {
+        result: r.status === "completed" ? "executed" : r.status === "refused" ? "refused_onchain" : "failed",
+        tx: r.tx,
+        explorer: `https://sepolia.etherscan.io/tx/${r.tx}`,
+        message:
+          r.status === "completed"
+            ? "Your account allowed and executed this call."
+            : r.status === "refused"
+              ? "Your Bloxchain account refused this transaction onchain: your key may only sign spend and swap on your Allowance."
+              : `The account allowed the call but it failed inside: ${r.error ?? ""}`,
+      };
+    },
   },
 ];
 

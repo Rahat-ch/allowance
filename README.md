@@ -9,7 +9,7 @@ Built for [ETHGlobal Agentic Markets](https://ethglobal.com/events/agenticmarket
 ## How it works
 
 - **Owner** (a human) creates an `Allowance` through the factory, funds it, and sets the policy.
-- **Agent** holds a key that can only *ask* the contract to `spend` (pay an allowlisted payee) or `swap` (on Uniswap v4). The funds stay in the contract, and the agent key only holds gas.
+- **Agent** acts through its own [Bloxchain](https://github.com/PracticalParticle/Bloxchain-Protocol) account, owned by the human. Its key can sign exactly two transactions there, `spend` (pay an allowlisted payee) and `swap` (on Uniswap v4) on its own Allowance; anything else it signs is refused onchain. The funds stay in the Allowance, and a relay pays gas, so the key holds nothing.
 - **The contract decides:**
   - At or below the **Auto Limit**, the request executes immediately (`paid`).
   - Above it, up to the **Hard Ceiling**, the request becomes `pending` until the owner approves or rejects it. It expires after 24h.
@@ -28,9 +28,9 @@ Set me up with Allowance: https://allowance.rahatcodes.com/agent.md
 
 [`agent.md`](https://allowance.rahatcodes.com/agent.md) (also served as `/llms.txt`) walks the agent through the rest:
 
-1. **It provisions itself.** `POST /api/provision` returns an agent address and an MCP token. The server stores nothing: the agent's key is derived from the token and a server secret, and the factory records which Allowance belongs to which agent (`allowanceOfAgent`).
+1. **It provisions itself.** `POST /api/provision` returns an agent address and an MCP token. The server stores nothing: the agent's key is derived from the token and a server secret, and the agent's account and Allowance are found onchain (the account's agent role holds the key; the factory maps account to Allowance).
 2. **It connects.** Remote MCP with a bearer header, a token-in-path URL for clients that can't set headers, or a plain REST mirror (`POST /api/tools/<name>`).
-3. **It sends you a claim link.** You connect a wallet, review the limits and confirm: two transactions and three free signatures set up the Allowance and the Bloxchain account that owns it. `AllowanceFactory.createFor` creates the Allowance, makes you its owner, sets up the Uniswap pool, mints test mUSDC and sends the agent its gas, all in one transaction.
+3. **It sends you a claim link.** You connect a wallet, review the limits and confirm: two transactions and two free signatures. The first transaction mints the agent's Bloxchain account (you own it). The second, `AllowanceFactory.createFor`, creates the Allowance with you as owner and the account as its only agent, sets up the Uniswap pool and mints test mUSDC. The two signatures configure the account so the agent's key may sign only `spend` and `swap` on that Allowance.
 4. **It tells you what it can do,** and pending requests come back with a link to your dashboard to approve them.
 
 ## Using it from any agent
@@ -52,7 +52,7 @@ The owner side lives in the web dashboard (`/owner/<allowance>`) and in `scripts
 | UniswapV4Swapper | [`0xF9c868b8EB3926149000CA1aA2A1F53742c9cA70`](https://sepolia.etherscan.io/address/0xF9c868b8EB3926149000CA1aA2A1F53742c9cA70) |
 | Example Allowance (agent) | [`0xCEfBD0a153F73731C0013EE82ea36cC968FAb88F`](https://sepolia.etherscan.io/address/0xCEfBD0a153F73731C0013EE82ea36cC968FAb88F) |
 | Example Allowance (Grok) | [`0x4e6621b9aB1BE2fE2bE9CEE6a3426649F660EfcA`](https://sepolia.etherscan.io/address/0x4e6621b9aB1BE2fE2bE9CEE6a3426649F660EfcA) |
-| Bloxchain-governed Allowance | [`0xD5fE42EeC3fdBd1F0a62E12F115b1E56359bcD0C`](https://sepolia.etherscan.io/address/0xD5fE42EeC3fdBd1F0a62E12F115b1E56359bcD0C), owned by BasicAccount [`0x95Fe874FD1d113cD4D9756841Db28D80A0fEf7Bd`](https://sepolia.etherscan.io/address/0x95Fe874FD1d113cD4D9756841Db28D80A0fEf7Bd) |
+| Allowance with a Bloxchain agent | [`0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC`](https://sepolia.etherscan.io/address/0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC), agent = BasicAccount [`0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA`](https://sepolia.etherscan.io/address/0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA) |
 | MockUSDC (budget token, 6 dp) | [`0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e`](https://sepolia.etherscan.io/address/0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e) |
 | MockWETH | [`0x221172aF2b42F3571C443ca3B6f6da39613e174B`](https://sepolia.etherscan.io/address/0x221172aF2b42F3571C443ca3B6f6da39613e174B) |
 
@@ -89,38 +89,39 @@ Agent swaps run on Uniswap v4 under the same guardrails as payments. The `Allowa
 
 Developer feedback: [FEEDBACK.md](FEEDBACK.md).
 
-## Bloxchain governance
+## Bloxchain: what the agent may sign
 
-Every Allowance is owned by a [Bloxchain](https://github.com/PracticalParticle/Bloxchain-Protocol) `BasicAccount` that the human controls, not by their wallet directly. Two layers, no overlap:
+The agent doesn't transact from its own key. Each agent gets a [Bloxchain](https://github.com/PracticalParticle/Bloxchain-Protocol) `BasicAccount`, and that account is the Allowance's `agent`, so it's the only address the Allowance accepts spends from. The human owns the account (owner and recovery); our relay is its broadcaster and pays gas. Two layers, no overlap:
 
-- **Bloxchain decides *who may call what, and how*.** The account can call exactly 11 functions, only on this Allowance:
+- **Bloxchain decides *which transactions the agent can make at all*.** The agent's key sits in a custom role, `ALLOWANCE_AGENT` (one wallet). The role may sign exactly two functions, and the account will call them only on this Allowance:
 
-  | Allowance function | Path | Why |
-  |---|---|---|
-  | `approve`, `reject`, `pause`, `unpause`, `revoke` | Instant: the owner signs EIP-712 (free), the relay broadcasts | They only ever reduce what the agent can do |
-  | `withdraw`, `withdrawToken`, `setPayee`, `setPolicy`, `setAgent`, `transferOwnership` | **24h time lock**: the owner requests with a transaction, approves after the delay, can cancel any time before | They move money or widen the agent's power. No signature path is granted, because a signed approval would skip the delay |
-  | anything else (`setSwapper`, `setSwapPool`, ...) | none | Fixed at creation |
+  | What the agent's key signs | Result |
+  |---|---|
+  | `spend`, `swap` on its Allowance | Relay broadcasts, account calls the Allowance |
+  | anything else: `transfer` or `approve` on a token, `withdraw` on the Allowance, any other contract | **refused onchain** by the account before anything runs |
 
-- **Allowance decides *how much, to whom*:** caps, ceilings, payees and pools, as above. The agent never touches Bloxchain; its spends hit these limits directly.
+- **Allowance decides *how much, to whom*:** auto limit, ceiling, daily cap, velocity, payees and pools, as above.
 
-So a phished signature can approve a pending spend or pause the agent, and nothing worse; a stolen owner key starts a visible 24-hour countdown the owner can cancel.
+So a prompt-injected agent can't move tokens, approve a drainer, or call some other contract: its key can't sign anything the account will run except a spend or swap, and those hit the Allowance's limits. The key holds no ETH and no tokens. The human keeps their own wallet as the Allowance's owner, so approving, pausing and withdrawing are ordinary transactions.
 
-**Flow.** Claiming mints the account, creates the Allowance with the account as owner (`createFor`), then configures the account with three free signatures (two guard batches registering and whitelisting the functions, one role batch of grants). The dashboard approves with a signature, and has a time-lock panel to request a withdrawal or a new payee, see the countdown, approve after release, or cancel. A setup interrupted halfway resumes from the dashboard.
+The MCP server exposes `allowance_call_contract` so an agent (or a judge) can try any call through its account and get the refusal back with its transaction hash.
 
-**Evidence (Sepolia):** account [`0xE1F2B15C…`](https://sepolia.etherscan.io/address/0xE1F2B15C3e99629Fe56BEb65Cf7D568F6CF214fa) owns Allowance [`0xac1A5c7c…`](https://sepolia.etherscan.io/address/0xac1A5c7c9345CfFf101DD0ae8378254Ca142E50e).
+**Flow.** Claiming mints the account (`cloneBlox(human, relay, human, 24h)`), creates the Allowance with the account as agent (`createFor`), then the human signs two meta-transactions: a guard batch (register `spend` and `swap`, whitelist the Allowance as their only target) and a role batch (create `ALLOWANCE_AGENT`, add the agent's key, grant it signing on those two functions and on the execution handler, grant the relay execution). At runtime the server signs each spend or swap with the agent's key (EIP-712) and the relay submits it. The server first simulates the call as the account, so the agent still gets precise results (`paid`, `pending`, `blocked: DailyCapExceeded`, ...).
+
+**Evidence (Sepolia):** agent key [`0x4Bf7A32F…`](https://sepolia.etherscan.io/address/0x4Bf7A32Ff48E86b230597624e2E61FDFfCb05722), account [`0x914236ee…`](https://sepolia.etherscan.io/address/0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA), Allowance [`0xFad85F58…`](https://sepolia.etherscan.io/address/0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC).
 
 | Action | Result | Tx |
 |---|---|---|
-| Setup: register + whitelist (2 batches), role grants (1 batch) | completed | [`0x2b5b99…`](https://sepolia.etherscan.io/tx/0x2b5b996ed59cd94407d35cb275ef4a3687ac7cbf194bb4f8c7d3ba8e42861a25), [`0x819433…`](https://sepolia.etherscan.io/tx/0x819433925b2f0478760a2740cee8a8287151bddcf64c611d37cb03d642c48e87), [`0x44d1bd…`](https://sepolia.etherscan.io/tx/0x44d1bddfd2ab6bffc15f288d6a85e230675c317c6946e993440e46e4e77f659c) |
-| Owner-signed `approve` of the agent's pending 12 mUSDC | completed, paid | [`0xd05055…`](https://sepolia.etherscan.io/tx/0xd0505530e0a00719f9019b38f0954d1c1de714c146cd539dd669a52a78ebc953) |
-| Owner-signed instant `withdraw` | **refused** `NoPermission` | [`0x468e40…`](https://sepolia.etherscan.io/tx/0x468e40af28c1c22c1602ef6da4ce2519637ede217be38384178741741eeb12a0) |
-| Time-locked `withdraw(owner, 5)` request | pending, releases after 24h | [`0xee3314…`](https://sepolia.etherscan.io/tx/0xee33149bbdba9201de253ce071d76c3a17f5ebbe12ffb27011ddd186b5a359f1) |
-| Approving it early | **refused** `BeforeReleaseTime` | [`0xbb0464…`](https://sepolia.etherscan.io/tx/0xbb0464bfcb9d356570b4660245d2f9b0505e8e912f27d3700544da667b09476a) |
-| Time-locked `setPayee(0xdEaD, true)`, then cancel | cancelled | [`0xb6dc69…`](https://sepolia.etherscan.io/tx/0xb6dc69fb187c32592cc16d6c4ed5414652486e32dec740661d3f783f6600b385) |
+| Mint the account; create the Allowance with it as agent | success | [`0xeb4523…`](https://sepolia.etherscan.io/tx/0xeb452389676cc67d9345e0e6441d036d500efad33101ab58cdbb51d4e34614de), [`0x00ec6a…`](https://sepolia.etherscan.io/tx/0x00ec6a9b1fd62f14598663dc83a2bee51c74120a4c7f9b8a19c9bd40b28dd63b) |
+| Setup: guard batch, role batch (human-signed, relay-submitted) | completed | [`0x38206d…`](https://sepolia.etherscan.io/tx/0x38206d279ab7ca0c7cc24d59fa98dc5ece6cb11e0615d8053e851c95f1aec889), [`0xe5904e…`](https://sepolia.etherscan.io/tx/0xe5904e86bc8a8591962dd131a30cba8051ad6e52807f3e9837b1e97f3f5c2199) |
+| Agent `spend` 2 mUSDC | allowed, paid | [`0x7f47bd…`](https://sepolia.etherscan.io/tx/0x7f47bd8a267dbc24d1fa0a986504e2d801682869547c0a992ea7bfd84a34c753) |
+| Agent `spend` 12 mUSDC | allowed, pending owner approval | [`0xaa9f6e…`](https://sepolia.etherscan.io/tx/0xaa9f6e2820299495ee474525ccf873e404b0f7ceab9e83af33a17243f7ab0212) |
+| Agent `swap` 1 mUSDC into WETH on Uniswap v4 | allowed, paid | [`0x81a577…`](https://sepolia.etherscan.io/tx/0x81a57732ed282680624244c03f53f6ef1fc2ab61250f86f9dfa33f055bd81705) |
+| Agent signs mUSDC `transfer` to itself | **refused** `NoPermission` | [`0xe93d2f…`](https://sepolia.etherscan.io/tx/0xe93d2f1b5be55b3632e611b115b2e1e0181d12875281aaef943060e0807f94e4) |
+| Agent signs `Allowance.withdraw` to itself | **refused** `ResourceNotFound` | [`0x526595…`](https://sepolia.etherscan.io/tx/0x526595ae1cdd2324158d3546960ed395a6aaf17b069545dad14a15725e894154) |
+| Agent signs mUSDC `approve` for itself | **refused** | [`0x4406d2…`](https://sepolia.etherscan.io/tx/0x4406d27b5ec0bf33f32b90239b3745ee64b6db3103a1eaeb4558433547d17e3d) |
 
-Earlier, a first version with only the instant functions: [`approve` completed](https://sepolia.etherscan.io/tx/0x7497ea4562d4b4f6369ffda9b1db14aaf34b559efa4911e7cf8edd2aacbdca33), [`withdraw` refused `ResourceNotFound`](https://sepolia.etherscan.io/tx/0x2d975f92f7b6ee6df283ca45393d807918539ea0cf534f50788d59d3abbaf88a), [`pause` on another Allowance refused `TargetNotWhitelisted`](https://sepolia.etherscan.io/tx/0xc1eafcaea6429780e46cca3ac959cc823f127b3545068f8c59f7663dd7892591).
-
-The whole flow, including the approval after 24h, is reproducible on an anvil fork with [`scripts/blox-timelock-e2e.ts`](scripts/blox-timelock-e2e.ts). Code: [`packages/mcp/src/blox.ts`](packages/mcp/src/blox.ts) (relay: setup plan, prepare, submit, time-lock calldata) and [`packages/mcp/src/web.ts`](packages/mcp/src/web.ts). Uses `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment. The relay only serves Allowances created by our factory.
+Reproduce with [`scripts/blox-agent-e2e.ts`](scripts/blox-agent-e2e.ts) (anvil fork or Sepolia). Code: [`packages/mcp/src/blox.ts`](packages/mcp/src/blox.ts) (setup plan, agent calls, key-to-account lookup), [`packages/core/src/index.ts`](packages/core/src/index.ts) (`via`: simulate as the account, send through it) and [`packages/mcp/src/web.ts`](packages/mcp/src/web.ts) (claim page). Uses `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment. The relay only configures accounts that are the agent of an Allowance from our factory with the same owner.
 
 ## Repo layout
 
@@ -130,7 +131,7 @@ packages/core       TypeScript client (viem): budget, spend, quote, swap, status
 packages/mcp        MCP server (stdio or hosted HTTP), onboarding pages, owner dashboard, Bloxchain relay
 packages/cli        `allowance` CLI (JSON output)
 skills/allowance    SKILL.md: instructions any agent can follow
-scripts/            setup, claim, owner CLI, Bloxchain setup (blox.ts) and web e2e, MCP smoke test
+scripts/            setup, claim, owner CLI, Bloxchain agent e2e, MCP smoke test
 ```
 
 ## Develop

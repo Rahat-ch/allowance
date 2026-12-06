@@ -226,7 +226,7 @@ export function claimPage(agent: string) {
 <div><label>Test USDC to put in</label><input id="fund" value="200"></div>
 </div>
 <p><label>Allowed payees (one address per line)</label><textarea id="payees" rows="2" >${DEMO_PAYEE}</textarea></p>
-<p><label>Agent name (ENS, optional)</label><span class="row" style="flex-wrap:nowrap"><input id="ename" placeholder="grok" style="max-width:220px"><span class="mono muted" id="eparent">.agentallowance.eth</span></span><span class="muted" id="echeck" style="display:block;margin-top:6px;font-size:13px">A public name for your agent on Sepolia ENS. It resolves to the agent's account and points to its MCP endpoint and its Allowance.</span></p>
+<p><label>Agent name (ENS, optional)</label><span class="row" style="flex-wrap:nowrap"><input id="ename" placeholder="grok" style="max-width:220px"><span class="mono muted" id="eparent">.agentallowance.eth</span></span><span class="muted" id="echeck" style="display:block;margin-top:6px;font-size:13px">A public name for your agent on Sepolia ENS. It resolves to the agent's Allowance (so anyone can pay it by name) and points to its account and MCP endpoint.</span></p>
 <p class="muted">The agent can also swap into WETH on Uniswap v4, never below a price floor you control. You need a little Sepolia ETH: <a target="_blank" href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia">faucet</a>.</p>
 <div class="box" style="margin:14px 0"><b>Guarded by Bloxchain</b><br><span class="muted">Your agent gets its own Bloxchain smart account, owned by you. Its key can sign exactly two kinds of transaction there: <code>spend</code> and <code>swap</code> on this Allowance. Any other transaction it signs (moving tokens, calling another contract, withdrawing) is refused onchain before anything runs. Our relay pays the agent's gas, so its key holds nothing. Setup: two transactions, then two free signatures (listed below).</span></div>
 <p style="margin:16px 0 0"><b>What your wallet will ask for</b> <span class="muted">· 4 prompts in this order, plus 1 if you name your agent</span></p>
@@ -400,13 +400,13 @@ async function loadEns(agent) {
   if (!info.enabled) { $('ensBox').style.display = 'none'; return; }
   $('ensParent').textContent = '.' + info.parent;
   const { name } = await api('/api/ens/name/' + agent);
-  $('ensNow').innerHTML = name ? '· <a href="/agent/' + name + '">' + name + '</a> resolves to your agent\\'s account on Sepolia ENS. Rename below.' : '· none yet. A name makes your agent findable: it resolves to the account and points to its MCP endpoint and this Allowance.';
+  $('ensNow').innerHTML = name ? '· <a href="/agent/' + name + '">' + name + '</a> resolves to this Allowance on Sepolia ENS, so anyone can find your agent and pay it by name. Rename below.' : '· none yet. A name makes your agent findable and payable: it resolves to this Allowance and its records point to the agent\\'s account and MCP endpoint.';
   $('ensGo').onclick = async () => {
     try {
       const c = await checkName($('ensIn').value);
       if (c.empty) return say('Type a name.', 'err');
       if (c.error) throw new Error(c.error);
-      if (!c.available && c.address.toLowerCase() !== agent.toLowerCase()) throw new Error(c.name + ' is taken');
+      if (!c.available && ![A.address, agent].map(x => x.toLowerCase()).includes(c.address.toLowerCase())) throw new Error(c.name + ' is taken');
       toast('Check your wallet · free signature', 'Publish ' + c.name, 'Your wallet shows a plain message naming this agent account and its Allowance. It proves you own the Allowance; our relay then writes the ENS records.', 'Signature · free, no gas');
       const r = await nameAgent(agent, A.address, c.label).finally(() => toast());
       say('Published <a href="/agent/' + r.name + '">' + r.name + '</a>. ' + tx(r.tx), 'ok');
@@ -510,6 +510,7 @@ export function agentPage(name: string) {
     `<div style="margin-bottom:18px"><a href="/" style="text-decoration:none;color:inherit">${WORDMARK_SVG}</a></div><div class="tag">Agent profile · ENS</div><h1 class="mono" style="font-size:30px;word-break:break-all">${name}</h1>
 <p class="muted" id="how">Resolving through the ENS Universal Resolver on Sepolia…</p>
 <div class="box" id="verify"></div>
+<div class="box" id="pay" style="margin-top:12px;display:none"></div>
 <div id="details"><div class="kv" id="kv" style="margin-top:16px"></div>
 <h2>ENS records</h2><div class="box"><table><tbody id="recs"><tr><td class="muted">Loading…</td></tr></tbody></table></div>
 <h2>Who it can pay</h2><div class="box"><table><tbody id="payees"><tr><td class="muted">Loading…</td></tr></tbody></table></div>
@@ -518,21 +519,48 @@ export function agentPage(name: string) {
 <p><span id="status" class="muted"></span></p>`,
     shared +
       `
-import { normalize } from '${VIEM}/ens';
+import { normalize, namehash } from '${VIEM}/ens';
+import { encodeFunctionData, decodeFunctionResult, toHex } from '${VIEM}';
+const UR = '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe';
+const dns = n => { const parts = []; for (const l of n.split('.')) { const b = new TextEncoder().encode(l); parts.push(b.length, ...b); } parts.push(0); return toHex(new Uint8Array(parts)); };
+/** ENSIP-24 data record, read through the Universal Resolver (viem has no helper for it yet). */
+async function ensData(n, key) {
+  const abi = [{ type:'function', name:'data', stateMutability:'view', inputs:[{type:'bytes32'},{type:'string'}], outputs:[{type:'bytes'}] }];
+  const urAbi = [{ type:'function', name:'resolve', stateMutability:'view', inputs:[{type:'bytes'},{type:'bytes'}], outputs:[{type:'bytes'},{type:'address'}] }];
+  const [res] = await pub.readContract({ address: UR, abi: urAbi, functionName: 'resolve', args: [dns(n), encodeFunctionData({ abi, functionName: 'data', args: [namehash(n), key] })] });
+  return decodeFunctionResult({ abi, functionName: 'data', data: res });
+}
+/** ENSIP-31 payment-preference: concatenated ERC-7930 addresses -> [{ chainId, token }]. */
+function parsePrefs(h) {
+  const b = h.slice(2), out = [];
+  let i = 0;
+  while (i < b.length) {
+    if (b.slice(i, i + 8) !== '00010000') return null;
+    const rl = parseInt(b.slice(i + 8, i + 10), 16) * 2; const chainId = parseInt(b.slice(i + 10, i + 10 + rl), 16);
+    const al = parseInt(b.slice(i + 10 + rl, i + 12 + rl), 16) * 2; const token = al ? getAddress('0x' + b.slice(i + 12 + rl, i + 12 + rl + al)) : null;
+    if (Number.isNaN(chainId) || b.length < i + 12 + rl + al) return null;
+    out.push({ chainId, token }); i += 12 + rl + al;
+  }
+  return out;
+}
 const NAME = '${name}';
-const KEYS = ['agent-context', 'agent-endpoint[mcp]', 'agent-endpoint[web]', 'allowance', 'url', 'description'];
+const KEYS = ['agent-account', 'agent-context', 'agent-endpoint[mcp]', 'agent-endpoint[web]', 'allowance', 'url', 'description'];
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const addr = a => '<a class="mono" target="_blank" href="https://sepolia.etherscan.io/address/'+a+'">'+a.slice(0,10)+'…'+a.slice(-4)+'</a>';
 const f = v => formatUnits(v, 6);
 try {
   const n = normalize(NAME);
-  const [account, ...texts] = await Promise.all([pub.getEnsAddress({ name: n }), ...KEYS.map(k => pub.getEnsText({ name: n, key: k }).catch(() => null))]);
-  if (!account) { $('how').innerHTML = '<span class="err">' + esc(NAME) + ' does not resolve on Sepolia ENS.</span>'; $('verify').style.display = 'none'; $('details').style.display = 'none'; throw 0; }
+  const [resolved, prefHex, ...texts] = await Promise.all([pub.getEnsAddress({ name: n }), ensData(n, 'payment-preference').catch(() => '0x'), ...KEYS.map(k => pub.getEnsText({ name: n, key: k }).catch(() => null))]);
+  if (!resolved) { $('how').innerHTML = '<span class="err">' + esc(NAME) + ' does not resolve on Sepolia ENS.</span>'; $('verify').style.display = 'none'; $('details').style.display = 'none'; throw 0; }
   const rec = Object.fromEntries(KEYS.map((k, i) => [k, texts[i]]));
   $('how').innerHTML = 'Resolved live just now through the ENS Universal Resolver on Sepolia · <a target="_blank" href="https://sepolia.app.ens.domains/' + esc(n) + '">open in the ENS app</a>';
-  $('recs').innerHTML = '<tr><td class="mono">addr (ETH)</td><td>' + addr(account) + ' <span class="muted">the agent\\'s Bloxchain account</span></td></tr>' + KEYS.filter(k => rec[k]).map(k => '<tr><td class="mono" style="white-space:nowrap;vertical-align:top">' + k + '</td><td style="white-space:pre-wrap;word-break:break-word">' + (/^https?:/.test(rec[k]) ? '<a target="_blank" href="' + esc(rec[k]) + '">' + esc(rec[k]) + '</a>' : esc(rec[k])) + '</td></tr>').join('');
-  const al = rec.allowance && /^0x[0-9a-fA-F]{40}$/.test(rec.allowance) ? getAddress(rec.allowance) : null;
-  if (!al) { $('verify').innerHTML = '<span class="pend">No allowance record: this name does not point to an Allowance.</span>'; throw 0; }
+  const prefs = prefHex && prefHex !== '0x' ? parsePrefs(prefHex) : null;
+  $('recs').innerHTML = '<tr><td class="mono">addr (ETH)</td><td>' + addr(resolved) + ' <span class="muted">its Allowance: paying the name funds its budget</span></td></tr>'
+    + (prefs ? '<tr><td class="mono">payment-preference</td><td>' + prefs.map(p => (p.token ? addr(p.token) : 'native') + ' on chain ' + p.chainId).join(', ') + ' <span class="muted">ENSIP-31</span></td></tr>' : '')
+    + KEYS.filter(k => rec[k]).map(k => '<tr><td class="mono" style="white-space:nowrap;vertical-align:top">' + k + '</td><td style="white-space:pre-wrap;word-break:break-word">' + (/^https?:/.test(rec[k]) ? '<a target="_blank" href="' + esc(rec[k]) + '">' + esc(rec[k]) + '</a>' : /^0x[0-9a-fA-F]{40}$/.test(rec[k]) ? addr(rec[k]) : esc(rec[k])) + '</td></tr>').join('');
+  const al = getAddress(resolved);
+  const account = rec['agent-account'] && /^0x[0-9a-fA-F]{40}$/.test(rec['agent-account']) ? getAddress(rec['agent-account']) : null;
+  if (!account) { $('verify').innerHTML = '<span class="pend">No agent-account record: this name does not describe an Allowance agent.</span>'; throw 0; }
   const A = { address: al, abi: ABI.allowance };
   const read = (fn, args=[]) => pub.readContract({ ...A, functionName: fn, args });
   const [policy, agent, owner, paused, revoked, expiry, available, bal, registered, open] = await Promise.all([
@@ -541,8 +569,13 @@ try {
     pub.readContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'allowanceOfAgent', args: [account] }), read('openRequests')]);
   const ok = getAddress(agent) === getAddress(account) && getAddress(registered) === al;
   $('verify').innerHTML = ok
-    ? '<b class="ok">Verified onchain</b> <span class="muted">· the name resolves to ' + addr(account) + ', which is the only address allowed to spend from Allowance ' + addr(al) + ' (created by the Allowance factory). Owner: ' + addr(owner) + '.</span>'
-    : '<b class="err">Mismatch</b> <span class="muted">· the Allowance in the records does not list this address as its agent. Do not trust this name.</span>';
+    ? '<b class="ok">Verified onchain</b> <span class="muted">· the name resolves to Allowance ' + addr(al) + ' (created by the Allowance factory), and its only spender is the agent account ' + addr(account) + ' named in the records. Owner: ' + addr(owner) + '.</span>'
+    : '<b class="err">Mismatch</b> <span class="muted">· the Allowance this name resolves to does not list the agent-account record as its agent. Do not trust this name.</span>';
+  if (ok && prefs && prefs.length) {
+    const sym = await pub.readContract({ address: prefs[0].token, abi: [{ type:'function', name:'symbol', stateMutability:'view', inputs:[], outputs:[{type:'string'}] }], functionName: 'symbol' }).catch(() => 'tokens');
+    $('pay').style.display = '';
+    $('pay').innerHTML = '<b>Pay this agent</b> <span class="muted">· send ' + esc(sym) + ' on ' + (prefs[0].chainId === 11155111 ? 'Sepolia' : 'chain ' + prefs[0].chainId) + ' to <span class="mono">' + esc(n) + '</span>. It lands in the agent\\'s Allowance, so it tops up its budget, still under the same limits. (ENSIP-31 payment preference)</span>';
+  }
   const p = Array.isArray(policy) ? { dailyCap: policy[0], autoLimit: policy[1], hardCeiling: policy[2], velocityLimit: policy[3] } : policy;
   const status = revoked ? '<b class="err">revoked</b>' : paused ? '<b class="pend">paused</b>' : Date.now()/1000 > Number(expiry) ? '<b class="pend">expired</b>' : '<b class="ok">active</b>';
   $('kv').innerHTML = [['Status', status], ['Spends alone up to', f(p.autoLimit) + ' USDC'], ['Hard ceiling', f(p.hardCeiling) + ' USDC'], ['Daily cap', f(p.dailyCap) + ' USDC'], ['Left today', f(available)], ['Spends per hour', String(p.velocityLimit)], ['Balance', f(bal) + ' mUSDC'], ['Waiting for owner', String(open.length)], ['Access until', new Date(Number(expiry)*1000).toLocaleDateString()]]

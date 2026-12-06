@@ -164,7 +164,7 @@ if (!argv.includes("--http")) {
           if (!(await verifyMessage({ address: owner, message, signature: b.signature })))
             return sendJson(res, 403, { error: "the signature must come from the Allowance's owner " + owner });
           const at = await ens.addressOf(label);
-          if (at && toAddr(at) !== account) return sendJson(res, 409, { error: `${label}.${ens.parent} is taken` });
+          if (at && toAddr(at) !== allowance && toAddr(at) !== account) return sendJson(res, 409, { error: `${label}.${ens.parent} is taken` });
           return sendJson(res, 200, await ens.publish({ label, account, allowance, owner }));
         } catch (e) {
           return sendJson(res, 400, { error: (e as Error).message.split("\n")[0] });

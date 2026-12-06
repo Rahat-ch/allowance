@@ -54,7 +54,7 @@ The owner side lives in the web dashboard (`/owner/<allowance>`) and in `scripts
 | Example Allowance (Grok) | [`0x4e6621b9aB1BE2fE2bE9CEE6a3426649F660EfcA`](https://sepolia.etherscan.io/address/0x4e6621b9aB1BE2fE2bE9CEE6a3426649F660EfcA) |
 | Allowance with a Bloxchain agent | [`0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC`](https://sepolia.etherscan.io/address/0xFad85F582d84EFfE0256cbee47eB4734E5EC4ABC), agent = BasicAccount [`0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA`](https://sepolia.etherscan.io/address/0x914236ee1AD32Ef06f2E32aa30fef6375689D1BA) |
 | ENS parent name | [`agentallowance.eth`](https://sepolia.app.ens.domains/agentallowance.eth) (ENSv2), resolver (PermissionedResolver) [`0x74f21d2C18185168711259c84ac69e95E9f3413F`](https://sepolia.etherscan.io/address/0x74f21d2C18185168711259c84ac69e95E9f3413F) |
-| Example agent name | [`demo.agentallowance.eth`](https://allowance.rahatcodes.com/agent/demo.agentallowance.eth) → the Bloxchain agent above |
+| Example agent name | [`demo.agentallowance.eth`](https://allowance.rahatcodes.com/agent/demo.agentallowance.eth) → the Allowance above (`agent-account` = its Bloxchain account) |
 | MockUSDC (budget token, 6 dp) | [`0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e`](https://sepolia.etherscan.io/address/0xd9153f0d2086434b9A9EE3A36c556E3fcd761d2e) |
 | MockWETH | [`0x221172aF2b42F3571C443ca3B6f6da39613e174B`](https://sepolia.etherscan.io/address/0x221172aF2b42F3571C443ca3B6f6da39613e174B) |
 
@@ -127,23 +127,44 @@ The MCP server exposes `allowance_call_contract` so an agent (or a judge) can tr
 
 Reproduce with [`scripts/blox-agent-e2e.ts`](scripts/blox-agent-e2e.ts) (anvil fork or Sepolia). Code: [`packages/mcp/src/blox.ts`](packages/mcp/src/blox.ts) (setup plan, agent calls, key-to-account lookup), [`packages/core/src/index.ts`](packages/core/src/index.ts) (`via`: simulate as the account, send through it) and [`packages/mcp/src/web.ts`](packages/mcp/src/web.ts) (claim page). Uses `@bloxchain/sdk@2.0.2` and `@bloxchain/contracts@2.0.0` against the official Sepolia deployment. The relay only configures accounts that are the agent of an Allowance from our factory with the same owner.
 
-## ENS: every agent gets a name you can check
+## ENS: every agent gets a name you can find, verify and pay
 
-An agent's address says nothing about it. Its ENS name does: `grok.agentallowance.eth` resolves to the agent's Bloxchain account and carries records that say where to reach it and what bounds it, all on Sepolia ENS (ENSv2).
+An agent's address says nothing about it. Its ENS name does. `grok.agentallowance.eth` resolves to the agent's **Allowance** (its budget), so anyone can pay the agent by name. Its records say who spends from that budget, where to reach the agent and what bounds it. All of it lives on Sepolia ENS (ENSv2).
 
 | Record | Value |
 |---|---|
-| `addr` (ETH) | the agent's Bloxchain account, the only address its Allowance lets spend |
-| `agent-context` ([ENSIP-26](https://docs.ens.domains/ensip/26)) | what the agent is and what bounds it: its Allowance, its account's rule, its owner |
+| `addr` (ETH) | the agent's Allowance: paying the name funds its budget |
+| `payment-preference` ([ENSIP-31](https://docs.ens.domains/ensip/31), data record) | the budget token on Sepolia as an ERC-7930 address: how to pay this agent |
+| `agent-account` | the agent's Bloxchain account, the only address that may spend from that Allowance |
+| `agent-context` ([ENSIP-26](https://docs.ens.domains/ensip/26)) | what the agent is and what bounds it: its Allowance, its account's rule, how to pay it, its owner |
 | `agent-endpoint[mcp]` (ENSIP-26) | the hosted MCP endpoint (no token in it) |
 | `agent-endpoint[web]` (ENSIP-26), `url` | its public profile page |
-| `allowance` | the Allowance contract holding its budget and rules |
+| `allowance`, `description` | the Allowance address; a one-line summary |
 
-**Naming.** On the claim page the human types a name. After the account setup they sign one plain message (free) naming the agent account and its Allowance. The server checks the signature against the Allowance's `owner()`, that the account is that Allowance's agent in the factory, and that the name isn't taken, and then the relay writes every record in one `multicall` on our resolver. Existing agents can be named (or renamed) from the owner dashboard; renaming clears the old name.
+**Naming.** On the claim page the human types a name. After the account setup they sign one plain message (free) naming the agent account and its Allowance. The server checks three things:
+- the signature comes from the Allowance's `owner()`;
+- the factory lists that account as the Allowance's agent;
+- the name isn't taken.
 
-**Checking an agent.** [`/agent/<name>`](https://allowance.rahatcodes.com/agent/demo.agentallowance.eth) resolves the name in the browser through the ENS Universal Resolver (viem `getEnsAddress` / `getEnsText`; nothing hard-coded, no server in between), follows the `allowance` record to the contract, and verifies onchain that the contract's `agent()` is the name's address and that the factory created it. It then shows the live limits, payees (with their ENS names), swap tokens and what the agent's key may sign. Anyone, human or agent, can check what an agent is allowed to do before trusting it. The agent also gets its own name and profile link in `allowance_get_budget`, so it can introduce itself by name.
+The relay then writes every record in one `multicall` on our resolver. Existing agents can be named or renamed from the owner dashboard; renaming clears the old name.
 
-**How it's built.** `scripts/ens-setup.ts` (run once by the relay) deploys a `PermissionedResolver` through ENS's `VerifiableFactory` and registers `agentallowance.eth` with the ENSv2 `ETHRegistrar` (commit, wait, register). Agents' names are records on that resolver, served by ENSIP-10 wildcard resolution, so naming an agent is one transaction and needs no subname token. The relay owns the parent name and the resolver, so it can edit records; spending rules don't depend on them: they're enforced by the Allowance and the Bloxchain account. Code: `packages/mcp/src/ens.ts`.
+**Checking an agent.** [`/agent/<name>`](https://allowance.rahatcodes.com/agent/demo.agentallowance.eth) does everything in the browser, with nothing hard-coded and no server in between:
+1. Resolves the name through the ENS Universal Resolver: viem `getEnsAddress` / `getEnsText`, plus the ENSIP-24 data record for `payment-preference`.
+2. Verifies onchain that the factory created the Allowance it resolves to, and that the Allowance's `agent()` is the `agent-account` in the records.
+3. Shows the live limits, payees (with their ENS names), swap tokens and what the agent's key may sign, plus a "pay this agent" line built from `payment-preference`.
+
+Anyone, human or agent, can check what an agent is allowed to do before trusting it, and pay it by name. The agent also gets its own name and profile link in `allowance_get_budget`, so it can introduce itself by name.
+
+**Evidence (Sepolia):**
+- `agentallowance.eth`: [register](https://sepolia.etherscan.io/tx/0xd36dffd7cc67eba993bd59628bb23ea496878f1cdf43d368db6dfaee36fe33a1).
+- `demo.agentallowance.eth`: [records](https://sepolia.etherscan.io/tx/0xac578afc6fa6ec26974d9cecd1211474909c6e8220f1b7abcaa5482797e062ad).
+- Paying the name: 5 mUSDC sent to `demo.agentallowance.eth` landed in its Allowance ([tx](https://sepolia.etherscan.io/tx/0x672651459b44444a19a6c6e2e69ba0cc0f06724db10e5e464bf45a3ece153234)).
+
+**How it's built.** `scripts/ens-setup.ts` (run once by the relay):
+- deploys a `PermissionedResolver` through ENS's `VerifiableFactory`;
+- registers `agentallowance.eth` with the ENSv2 `ETHRegistrar` (commit, wait, register).
+
+Agents' names are records on that resolver, served by ENSIP-10 wildcard resolution. Naming an agent is one transaction and needs no subname token. The relay owns the parent name and the resolver, so it can edit records. Spending rules don't depend on those records: the Allowance and the Bloxchain account enforce them. Code: `packages/mcp/src/ens.ts`.
 
 ## Repo layout
 

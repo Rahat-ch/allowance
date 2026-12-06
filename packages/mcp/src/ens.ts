@@ -1,7 +1,9 @@
 // ENS names for agents (Sepolia, ENSv2). The relay owns the parent name (e.g. agentallowance.eth) and a
 // PermissionedResolver that serves every <label>.<parent> through ENSIP-10 wildcard: no subname token per agent,
 // just records written in one multicall. Records:
-//   addr(60)              the agent's Bloxchain account (the address that actually spends)
+//   addr(60)              the agent's Allowance: paying the name funds its budget
+//   agent-account         the agent's Bloxchain account (the only address that may spend from that Allowance)
+//   payment-preference    ENSIP-31 data record: the budget token on Sepolia (ERC-7930), i.e. how to pay this agent
 //   agent-context         ENSIP-26: what the agent is and what bounds it
 //   agent-endpoint[mcp]   ENSIP-26: the hosted MCP endpoint (no token)
 //   agent-endpoint[web]   ENSIP-26: its public profile page
@@ -33,6 +35,7 @@ export const ensAbi = {
     "function multicall(bytes[] calls) returns (bytes[])",
     "function setAddress(bytes name, uint256 coinType, bytes addressBytes)",
     "function setText(bytes name, string key, string value)",
+    "function setData(bytes name, string key, bytes value)",
     "event AddressUpdated(uint256 indexed recordId, uint256 indexed coinType, bytes addressBytes)",
   ]),
   registrar: parseAbi([
@@ -57,8 +60,16 @@ export function dnsEncode(name: string): Hex {
   return toHex(new Uint8Array(out));
 }
 
+/** ERC-7930 v1 interoperable address for an EVM token: version, chain type (eip155), chain ref, address. */
+export function erc7930(chainId: number, token: Address): Hex {
+  let ref = chainId.toString(16);
+  if (ref.length % 2) ref = "0" + ref;
+  const refLen = (ref.length / 2).toString(16).padStart(2, "0");
+  return `0x00010000${refLen}${ref}14${token.slice(2).toLowerCase()}` as Hex;
+}
+
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
-export const KEYS = ["agent-context", "agent-endpoint[mcp]", "agent-endpoint[web]", "allowance", "url", "description"] as const;
+export const KEYS = ["agent-account", "agent-context", "agent-endpoint[mcp]", "agent-endpoint[web]", "allowance", "url", "description"] as const;
 
 export function createEns(opts: { pub: PublicClient; relay: LocalAccount; rpcUrl: string; publicUrl: string }) {
   const cfg = (deployments as any).ens as { parent: string; resolver: Address; resolverBlock: number } | undefined;
@@ -83,11 +94,11 @@ export function createEns(opts: { pub: PublicClient; relay: LocalAccount; rpcUrl
           const { args } = decodeFunctionData({ abi: ensAbi.resolver, data: tx.input });
           for (const c of (args?.[0] as Hex[]) ?? []) {
             const d = decodeFunctionData({ abi: ensAbi.resolver, data: c });
-            if (d.functionName !== "setAddress") continue;
-            const [dns, , bytes] = d.args as [Hex, bigint, Hex];
+            if (d.functionName !== "setText" || d.args[1] !== "agent-account") continue;
+            const [dns, , value] = d.args as [Hex, string, string];
             const name = decodeDns(dns);
-            if (bytes === "0x") { for (const [a, n] of names) if (n === name) names.delete(a); }
-            else names.set(getAddress(bytes), name);
+            for (const [a, n] of names) if (n === name) names.delete(a);
+            if (/^0x[0-9a-fA-F]{40}$/.test(value)) names.set(getAddress(value), name);
           }
         } catch {
           /* not a multicall we wrote */
@@ -114,7 +125,7 @@ export function createEns(opts: { pub: PublicClient; relay: LocalAccount; rpcUrl
       return names.get(getAddress(account));
     },
 
-    /** Who a label points at now (via the Universal Resolver), if anyone. */
+    /** What a label resolves to now (via the Universal Resolver): the agent's Allowance, if anyone. */
     async addressOf(label: string) {
       if (!cfg) return undefined;
       const a = await pub.getEnsAddress({ name: full(label) }).catch(() => null);
@@ -132,9 +143,11 @@ export function createEns(opts: { pub: PublicClient; relay: LocalAccount; rpcUrl
         `AI agent with an onchain budget on Ethereum Sepolia, run through Allowance (${opts.publicUrl}).`,
         `- Spends from Allowance ${p.allowance}: auto limit, hard ceiling, daily cap and payee list are enforced by that contract; read them there.`,
         `- Acts through Bloxchain account ${p.account}: its key may sign only spend and swap on that Allowance (plus calls its owner allows). Anything else is refused onchain.`,
+        `- To pay it: send mUSDC (${deployments.mockUSDC}) on Sepolia to this name; it lands in its Allowance, i.e. its budget (see payment-preference).`,
         `- Owner: ${p.owner}. Profile: ${web}`,
       ].join("\n");
       const records: Record<(typeof KEYS)[number], string> = {
+        "agent-account": p.account,
         "agent-context": context,
         "agent-endpoint[mcp]": `${opts.publicUrl}/mcp`,
         "agent-endpoint[web]": web,
@@ -147,9 +160,11 @@ export function createEns(opts: { pub: PublicClient; relay: LocalAccount; rpcUrl
       if (old && old !== name) {
         const od = dnsEncode(old);
         calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setAddress", args: [od, 60n, "0x"] }));
+        calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setData", args: [od, "payment-preference", "0x"] }));
         for (const k of KEYS) calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setText", args: [od, k, ""] }));
       }
-      calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setAddress", args: [dns, 60n, p.account] }));
+      calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setAddress", args: [dns, 60n, p.allowance] }));
+      calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setData", args: [dns, "payment-preference", erc7930(sepolia.id, deployments.mockUSDC as Address)] }));
       for (const k of KEYS) calls.push(encodeFunctionData({ abi: ensAbi.resolver, functionName: "setText", args: [dns, k, records[k]] }));
       const hash = await w.writeContract({ address: cfg.resolver, abi: ensAbi.resolver, functionName: "multicall", args: [calls], chain: sepolia });
       const r = await pub.waitForTransactionReceipt({ hash });

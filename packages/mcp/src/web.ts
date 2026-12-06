@@ -157,9 +157,17 @@ async function wallet() {
 function toast(kicker, title, body, cost) {
   let t = $('toast');
   if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+  t.classList.remove('busy');
   if (!title) { t.style.display = 'none'; return; }
   t.innerHTML = '<div class="t1">' + kicker + '</div><h3>' + title + '</h3><p>' + body + '</p>' + (cost ? '<div class="cost">' + cost + '</div>' : '');
   t.style.display = 'block';
+}
+/** Wallet done, chain not yet: spinner toast, spinning step badge and status line until the next step or say(). */
+function pending(title, hash) {
+  toast('<span class="spin"></span>Confirming on Sepolia', title, 'Usually 10 to 20 seconds. Nothing to do in your wallet.' + (hash ? ' ' + tx(hash) : ''));
+  $('toast').classList.add('busy');
+  const li = document.querySelector('#steps li.active'); if (li) li.classList.add('waiting');
+  say('<span class="spin"></span>' + title + '…' + (hash ? ' ' + tx(hash) : ''));
 }
 const tx = h => '<a target="_blank" href="https://sepolia.etherscan.io/tx/' + h + '">view tx</a>';
 const api = async (path, body) => { const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
@@ -168,6 +176,7 @@ async function signAndSubmit(prep) {
   const w = await wallet();
   if (w.account.address.toLowerCase() !== prep.signer.toLowerCase()) throw new Error('Connect the owner wallet ' + prep.signer);
   const signature = await window.ethereum.request({ method: 'eth_signTypedData_v4', params: [w.account.address, JSON.stringify(prep.typedData)] });
+  pending('Our relay is submitting your signature');
   return api('/api/blox/submit', { id: prep.id, signature });
 }
 /** Mint the agent's Bloxchain BasicAccount: owned (and recoverable) by the wallet, our relay as broadcaster. */
@@ -176,6 +185,7 @@ async function mintBlox(w, step) {
   step('mint');
   const mintAbi = [{ type:'function', name:'cloneBlox', stateMutability:'nonpayable', inputs:[{type:'address'},{type:'address'},{type:'address'},{type:'uint256'}], outputs:[{type:'address'}] }];
   const h = await w.writeContract({ address: info.factory, abi: mintAbi, functionName: 'cloneBlox', args: [w.account.address, info.broadcaster, w.account.address, BigInt(info.timelockSec)], gas: BigInt(info.mintGas) });
+  pending('Creating your agent\\'s Bloxchain account', h);
   const r = await pub.waitForTransactionReceipt({ hash: h });
   const ev = r.logs.find(l => l.address.toLowerCase() === info.factory.toLowerCase() && l.topics.length === 4);
   if (r.status !== 'success' || !ev) throw new Error('Account creation failed ' + tx(h));
@@ -201,6 +211,7 @@ async function nameAgent(account, allowance, label) {
   const name = label + '.' + info.parent;
   const message = 'Publish the ENS name ' + name + ' for my Allowance agent.\\nAgent account: ' + getAddress(account) + '\\nAllowance: ' + getAddress(allowance) + '\\nIssued: ' + issued;
   const signature = await window.ethereum.request({ method: 'personal_sign', params: [stringToHex(message), w.account.address] });
+  pending('Publishing ' + name + ' on ENS');
   return api('/api/ens/publish', { account, allowance, label, issued, signature });
 }
 async function checkName(raw) {
@@ -290,7 +301,7 @@ $('go').onclick = async () => {
       };
       step('create');
       hash = await w.writeContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'createFor', args: [setup, 0n, u($('fund').value)] });
-      say('Creating your Allowance… ' + tx(hash));
+      pending('Creating your Allowance', hash);
       const r = await pub.waitForTransactionReceipt({ hash });
       if (r.status !== 'success') throw new Error('Transaction failed');
       a = await pub.readContract({ address: D.allowanceFactory, abi: ABI.factory, functionName: 'allowanceOfAgent', args: [account] });
@@ -491,8 +502,9 @@ async function act(fn, args = []) {
     toast('Check your wallet · transaction', fn, what, 'Transaction on your Allowance · small Sepolia gas');
     say('Confirm in your wallet…');
     const hash = await w.writeContract({ ...A, functionName: fn, args }).finally(() => toast());
-    say(fn + ' sent… ' + tx(hash));
+    pending(fn + ' sent', hash);
     const r = await pub.waitForTransactionReceipt({ hash });
+    toast();
     say(fn + (r.status === 'success' ? ' done. ' : ' failed. ') + tx(hash), r.status === 'success' ? 'ok' : 'err');
     if (fn === 'setPolicy') filled = false;
     safeLoad();
